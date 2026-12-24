@@ -8,15 +8,20 @@ import XCTest
     var front: String?
     var activated = [String]()
     var writes = 0
+    var attempts = [String: Int]()
     var refuse = Set<String>()
+    var minimumY = [String: CGFloat]()
 
     init(_ initial: [String: CGRect]) { frames = initial }
     func currentFrame(_ id: String) -> CGRect? { frames[id] }
     func setFrame(_ frame: CGRect, for id: String) -> CGRect? {
+        attempts[id, default: 0] += 1
         guard !refuse.contains(id) else { return nil }
-        frames[id] = frame
+        var actual = frame
+        if let bottom = minimumY[id] { actual.origin.y = max(actual.minY, bottom) }
+        frames[id] = actual
         writes += 1
-        return frame
+        return actual
     }
     func raise(_ id: String, activate: Bool) {
         front = id
@@ -87,6 +92,87 @@ final class ArrangementTests: XCTestCase {
         XCTAssertEqual(driver.frames["b"]?.width, 1420)
         manager.restoreAll(displays: [main])
         XCTAssertEqual(initial, driver.frames)
+    }
+
+    @MainActor func testFailedTabPlacementRetriesOnlyThatWindow() async {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        let state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        driver.refuse = ["b"]
+        func update() -> Set<String> {
+            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10)
+        }
+        XCTAssertEqual(update(), ["b"])
+        driver.refuse = []
+        XCTAssertTrue(update().isEmpty)
+        XCTAssertEqual(driver.attempts, ["a": 1, "b": 2])
+        XCTAssertEqual(driver.frames["a"], driver.frames["b"])
+    }
+
+    @MainActor func testTabReactivatedAfterChangingHeightGetsNewFrame() async throws {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        let display = Display(id: "4k", name: "4K", frame: CGRect(x: 0, y: 0, width: 3840, height: 2160),
+                              usable: CGRect(x: 0, y: 0, width: 3840, height: 2160))
+        let node = try XCTUnwrap(state.layout.rootID)
+        let outer = CGRect(x: 2071, y: 10, width: 1759, height: 2140)
+        state.editGroup(node) { $0.place(outer, in: display.usable.insetBy(dx: 10, dy: 10)) }
+        func apply() { manager.apply(state, on: display, displays: [display], visible: ["a","b"], gap: 10) }
+        apply()
+        let expected = CGRect(x: 2077, y: 16, width: 1747, height: 2096)
+        let actual = CGRect(x: 2077, y: 16, width: 1747, height: 2112)
+        XCTAssertEqual(driver.frames["a"], expected)
+        driver.frames["b"] = actual
+        state.layout.select("b")
+        apply()
+        XCTAssertEqual(driver.frames["b"], expected)
+        driver.frames["b"] = actual
+        XCTAssertFalse(manager.protectHeader(node, on: display.id))
+        XCTAssertEqual(driver.frames["b"], expected)
+        driver.frames["b"] = expected.offsetBy(dx: 0, dy: 16)
+        XCTAssertFalse(manager.protectHeader(node, on: display.id))
+        XCTAssertEqual(driver.frames["b"], expected)
+        XCTAssertEqual(driver.attempts["a"], 1)
+        XCTAssertEqual(driver.attempts["b"], 4)
+    }
+
+    @MainActor func testStableWindowConstraintDoesNotCauseRepeatedWrites() async throws {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        let state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        let node = try XCTUnwrap(state.layout.rootID)
+        manager.apply(state, on: main, displays: [main], visible: ["a","b"], gap: 10)
+        driver.frames["a"]?.size.height += 16
+        driver.refuse.insert("a")
+        for _ in 0..<8 { XCTAssertTrue(manager.protectHeader(node, on: main.id)) }
+        XCTAssertEqual(driver.attempts["a"], 2)
+        manager.restoreAll(displays: [main])
+        XCTAssertFalse(manager.protectHeader(node, on: main.id))
+    }
+
+    @MainActor func testGroupFitsTheActualBottomLimitWhilePreservingBothTitleBars() async throws {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        let state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        let node = try XCTUnwrap(state.layout.rootID)
+        driver.minimumY["a"] = 32
+        func apply() { manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10) }
+        apply()
+        let group = try XCTUnwrap(manager.plans[main.id]?.groups[node])
+        XCTAssertTrue(manager.protectHeader(node, on: main.id))
+        XCTAssertTrue(manager.fitAboveBottom(group, on: main))
+        apply()
+        let result = try XCTUnwrap(manager.plans[main.id]?.groups[node])
+        XCTAssertEqual(result.strip, group.strip)
+        XCTAssertEqual(driver.frames["a"], driver.frames["b"])
+        XCTAssertEqual(driver.frames["a"]?.maxY, group.strip.minY)
+        XCTAssertEqual(driver.frames["a"]?.minY, 32)
+        XCTAssertFalse(manager.protectHeader(node, on: main.id))
+        driver.minimumY.removeAll()
+        manager.restoreAll(displays: [main])
+        apply()
+        XCTAssertEqual(manager.plans[main.id]?.groups[node]?.outer, group.outer)
     }
 
     @MainActor func testDisconnectedDisplaysDoNotLoseWindows() async {

@@ -7,6 +7,12 @@ import MeldCore
 @MainActor
 final class GroupPanel: NSPanel {
     let shell = GroupSurface(frame: .zero)
+    let header = GroupHeader(frame: .zero)
+    // A separate input surface sits just above the visible panes. Its lower
+    // edge stops exactly at the native title bar. Neither window floats above
+    // unrelated apps.
+    private let tabs = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
+                               backing: .buffered, defer: false)
     private weak var store: MeldStore?
     private var display = ""
     private var active = ""
@@ -28,10 +34,28 @@ final class GroupPanel: NSPanel {
         acceptsMouseMovedEvents = true
         collectionBehavior = [.transient, .ignoresCycle]
         contentView = shell
+        tabs.level = .normal
+        tabs.isFloatingPanel = false
+        tabs.hidesOnDeactivate = false
+        tabs.isReleasedWhenClosed = false
+        tabs.isOpaque = false
+        tabs.backgroundColor = .clear
+        tabs.isMovable = false
+        tabs.hasShadow = false
+        tabs.title = "Meld · 标签栏"
+        tabs.acceptsMouseMovedEvents = true
+        tabs.collectionBehavior = [.transient, .ignoresCycle]
+        tabs.contentView = header
     }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func orderOut(_ sender: Any?) {
+        settle?.cancel()
+        tabs.orderOut(sender)
+        super.orderOut(sender)
+    }
 
     func sync(_ group: GroupFrame, tile: LayoutTile, on display: Display, store: MeldStore) {
         self.store = store
@@ -42,8 +66,7 @@ final class GroupPanel: NSPanel {
         let items = tile.windows.compactMap(store.window)
         let bounds = display.usable.insetBy(dx: store.options.gap, dy: store.options.gap)
         let zoom = store.desktops[display.id]?.space.state.zoom == tile.id || group.outer == bounds
-        shell.header.update(items: items, active: tile.active, pair: group.pair, enlarged: zoom)
-        let header = shell.header
+        header.update(items: items, active: tile.active, pair: group.pair, enlarged: zoom)
         header.select = { [weak store] id in
             store?.selected = display.id
             store?.select(id, activate: true)
@@ -88,33 +111,68 @@ final class GroupPanel: NSPanel {
         let numbers = visible.compactMap(store.access.number)
         guard !numbers.isEmpty else { orderOut(nil); return }
         settle?.cancel()
-        placeBeneath(numbers)
+        placeAround(numbers)
         // The window server may finish switching the front application after
         // AXRaise returns. Re-anchor once that ordering has taken effect.
         settle = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(65))
-            guard !Task.isCancelled, let self, self.isVisible, self.store?.stopped == false else { return }
-            self.placeBeneath(numbers)
+            guard !Task.isCancelled, let self, self.isVisible, let store = self.store,
+                  store.authorized, !store.stopped, !store.resizing, !store.monitor.tracking,
+                  store.arrangement.plans[display.id]?.groups[groupID] == group else { return }
+            if NSEvent.pressedMouseButtons & 1 == 0 {
+                self.header.needsBackdrop = store.arrangement.protectHeader(groupID, on: display.id)
+                if self.header.needsBackdrop {
+                    if store.arrangement.fitAboveBottom(group, on: display) {
+                        store.apply(display)
+                        return
+                    }
+                    // If a member insists on a fixed top edge, use the free
+                    // space above it for the buttons instead of blocking it.
+                    let top = visible.compactMap { store.access.currentFrame($0)?.maxY }.max()
+                    if let top, top > group.strip.minY {
+                        let available = group.outer.maxY - top
+                        let height = max(22, min(group.strip.height, available))
+                        let y = min(top, display.usable.maxY - height)
+                        self.placeTabs(CGRect(x: group.strip.minX, y: y, width: group.strip.width, height: height))
+                    }
+                } else {
+                    self.placeTabs(group.strip)
+                }
+            }
+            self.placeAround(numbers)
         }
     }
 
-    private func placeBeneath(_ numbers: [CGWindowID]) {
-        let anchor: CGWindowID
+    private func placeAround(_ numbers: [CGWindowID]) {
+        let front: CGWindowID
+        let back: CGWindowID
         if numbers.count == 1 {
-            anchor = numbers[0]
+            front = numbers[0]
+            back = numbers[0]
         } else {
-            // CG lists are front-to-back. Use the backmost *visible* pane
-            // even when the user clicked the other pane a moment ago.
             let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             let order = (rows as? [[String: Any]])?.compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
-            guard let last = order?.last(where: numbers.contains) else { orderOut(nil); return }
-            anchor = last
+            guard let first = order?.first(where: numbers.contains),
+                  let last = order?.last(where: numbers.contains) else { orderOut(nil); return }
+            front = first
+            back = last
         }
-        order(.below, relativeTo: Int(anchor))
+        order(.below, relativeTo: Int(back))
+        tabs.order(.above, relativeTo: Int(front))
+    }
+
+    private func placeTabs(_ rect: CGRect) {
+        if tabs.frame != rect {
+            tabs.setFrame(rect, display: false)
+            header.needsLayout = true
+        }
+        header.layoutSubtreeIfNeeded()
+        header.displayIfNeeded()
     }
 
     func follow(_ group: GroupFrame, minimum: CGSize) {
         if frame != group.outer { setFrame(group.outer, display: false) }
+        placeTabs(group.strip)
         shell.configure(group, minimum: minimum)
         shell.layoutSubtreeIfNeeded()
         shell.displayIfNeeded()
@@ -179,7 +237,6 @@ enum Rim: CaseIterable {
 
 @MainActor
 final class GroupSurface: NSView {
-    let header = GroupHeader(frame: .zero)
     var resize: ((CGRect, Bool) -> Void)?
     var slide: ((CGFloat, Bool) -> Void)?
     var bringForward: (() -> Void)?
@@ -218,7 +275,6 @@ final class GroupSurface: NSView {
         grip.wantsLayer = true
         grip.layer?.cornerRadius = 1.5
         addSubview(grip)
-        addSubview(header)
         updateColors()
     }
 
@@ -248,9 +304,6 @@ final class GroupSurface: NSView {
         super.layout()
         material.frame = bounds
         well.frame = GroupFrame.content(in: bounds)
-        header.frame = CGRect(x: GroupFrame.rim, y: bounds.height - GroupFrame.header,
-                              width: max(0, bounds.width - 2 * GroupFrame.rim), height: GroupFrame.header)
-        header.needsLayout = true
         grip.isHidden = divider == nil
         if let d = divider { grip.frame = CGRect(x: d.midX - 1.5, y: d.midY - 15, width: 3, height: 30) }
     }
@@ -258,7 +311,7 @@ final class GroupSurface: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
-        return header.hitTest(local) ?? self
+        return self
     }
 
     private var zones: [(Rim, CGRect)] {

@@ -12,6 +12,11 @@ struct GroupFrame: Equatable {
     let divider: CGRect?
     let panes: [String: CGRect]
 
+    func overlapsHeader(_ frame: CGRect) -> Bool {
+        frame.maxY > strip.minY + 0.5 && frame.minY < strip.maxY &&
+            frame.maxX > strip.minX && frame.minX < strip.maxX
+    }
+
     init(tile: LayoutTile, group: WindowGroup?) {
         let outer = tile.frame
         self.outer = outer

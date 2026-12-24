@@ -205,8 +205,12 @@ final class WindowAccess {
         let positioned = AXUIElementSetAttributeValue(row.element, kAXPositionAttribute as CFString, positionValue)
         guard resized || positioned == .success else { return nil }
         guard let actual = AXReader.frame(row.element) else { return nil }
-        if old.origin != position && actual.size != size {
-            AXUIElementSetAttributeValue(row.element, kAXSizeAttribute as CFString, sizeValue)
+        if actual != target {
+            // A window can keep its former height even when its origin didn't
+            // change. A successful size change can also leave the origin stale.
+            if actual.size != size {
+                AXUIElementSetAttributeValue(row.element, kAXSizeAttribute as CFString, sizeValue)
+            }
             AXUIElementSetAttributeValue(row.element, kAXPositionAttribute as CFString, positionValue)
             return currentFrame(id)
         }

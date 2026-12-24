@@ -236,7 +236,31 @@ final class MeldStore {
             lastVisible[key] = ids
             let plan = arrangement.plans[key]
             let activeGroup = id.flatMap { front in plan?.groups.values.first { $0.panes[front] != nil } }
+            // A delayed application resize can land well after an activation.
+            // Correct it even if two consecutive scans returned the same frame.
+            // Never interpret a covered header as a request to enlarge the group.
+            var obstructed = Set<String>()
+            if loaded, !screenChange, !visibleChanged, before == desk.space.state,
+               NSEvent.pressedMouseButtons & 1 == 0, let plan {
+                for (node, group) in plan.groups {
+                    let members = visible.filter { group.panes[$0.id] != nil && plan.active.contains($0.id) &&
+                        group.overlapsHeader($0.frame) }
+                    let header = overlays.groups[node]?.header
+                    guard !members.isEmpty || header?.needsBackdrop == true else { continue }
+                    obstructed.formUnion(members.map(\.id))
+                    let covered = arrangement.protectHeader(node, on: key)
+                    if header?.needsBackdrop != covered { changed = true }
+                    header?.needsBackdrop = covered
+                    if !covered {
+                        for member in members where limits.contains(member.id) &&
+                            access.currentFrame(member.id) == plan.targets[member.id] {
+                            limits.remove(member.id)
+                        }
+                    }
+                }
+            }
             if loaded, !screenChange, !visibleChanged, let id, activeGroup != nil,
+               !obstructed.contains(id),
                plan?.active.contains(id) == true, let target = plan?.targets[id],
                let actual = visible.first(where: { $0.id == id })?.frame,
                let old = previous.first(where: { $0.id == id })?.frame,
@@ -279,7 +303,12 @@ final class MeldStore {
             issues = arrangement.apply(revised, on: display, displays: displays, visible: availableIDs,
                                        gap: options.gap, activate: activate, force: true)
         }
-        if display.id == selected { limits = issues }
+        if display.id == selected {
+            limits = issues.filter { id in
+                guard let target = arrangement.plans[display.id]?.targets[id] else { return false }
+                return access.currentFrame(id) != target
+            }
+        }
         if resizing { overlays.follow(on: display) }
         if redraw { overlays.sync() }
         if activate == nil, NSApp.isActive { NSApp.mainWindow?.orderFront(nil) }

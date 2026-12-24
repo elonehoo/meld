@@ -75,19 +75,26 @@ extension MeldStore {
         return min(max(desired, left, 0.15), max(0.15, min(0.85, 1 - right)))
     }
 
-    /// Some applications only report a minimum after refusing a resize.
-    /// Keep the largest observed minimum, then give the whole group that room.
+    /// Only keep minima which fit in the canvas and survive a retry. A stale
+    /// maximized frame must not permanently prevent a group from shrinking.
     func accommodate(_ issues: Set<String>, plan: Plan, on display: Display) -> Bool {
         let area = display.usable.insetBy(dx: options.gap, dy: options.gap)
         guard let before = desktops[display.id]?.space.state else { return false }
+        let maximum = GroupFrame.content(in: area)
         for (id, group) in plan.groups {
             let constrained = issues.intersection(group.panes.keys)
             guard !constrained.isEmpty else { continue }
             for member in constrained {
-                guard let actual = access.currentFrame(member), let wanted = group.panes[member] else { continue }
+                guard let wanted = group.panes[member], let initial = access.currentFrame(member),
+                      initial.width > wanted.width + 6 || initial.height > wanted.height + 6,
+                      let actual = access.setFrame(wanted.integral, for: member) else { continue }
                 var size = minimumSizes[member] ?? .zero
-                if actual.width > wanted.width + 6 { size.width = actual.width }
-                if actual.height > wanted.height + 6 { size.height = actual.height }
+                if actual.width > wanted.width + 6 && actual.width <= maximum.width && actual.width == initial.width {
+                    size.width = actual.width
+                }
+                if actual.height > wanted.height + 6 && actual.height <= maximum.height && actual.height == initial.height {
+                    size.height = actual.height
+                }
                 if size != .zero { minimumSizes[member] = size }
             }
             let fitted = GroupFrame.fit(group.outer, inside: area, minimum: minimum(for: group))

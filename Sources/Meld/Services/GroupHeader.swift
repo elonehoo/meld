@@ -60,8 +60,9 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         needsDisplay = true
     }
 
-    private var bar: CGRect {
-        CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - 4))
+    private var bar: CGRect { bounds }
+    var needsBackdrop = false {
+        didSet { if oldValue != needsBackdrop { needsDisplay = true } }
     }
 
     override func layout() {
@@ -134,11 +135,15 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
               userData: UnsafeMutableRawPointer?) -> String {
         let part = part(at: point)
-        if case .tab = part { return label(part) + "\n拖出标签栏可移出窗口" }
+        if case .tab = part { return label(part) + "\n单击切换，拖出标签栏可移出窗口" }
         return label(part)
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // Keep the entire strip hit-testable, including the whitespace used
+        // to drag. Cover app content only if it refuses to leave the strip.
+        NSColor.windowBackgroundColor.withAlphaComponent(needsBackdrop ? 1 : 0.025).setFill()
+        bounds.fill()
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         NSColor.secondaryLabelColor.withAlphaComponent(hover == .grip ? 0.8 : 0.48).setFill()
         for x: CGFloat in [11, 15] {
