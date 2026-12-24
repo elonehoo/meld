@@ -86,6 +86,7 @@ final class WindowAccess {
     private var records: [String: WindowRecord] = [:]
     private var refreshing = false
     private var revision = 0
+    private var liveWriters: [String: LiveFrameWriter] = [:]
 
     static var trusted: Bool { AXIsProcessTrusted() }
 
@@ -180,9 +181,61 @@ final class WindowAccess {
         return WindowGeometry.flip(rect, primaryHeight: primaryHeight)
     }
 
+    /// Read the dragged window's published bounds from WindowServer. A busy
+    /// application can block a synchronous Accessibility read for a full drag
+    /// frame. Use AX on release, or if no verified window number is available.
+    func liveFrame(_ id: String) -> CGRect? {
+        guard let row = records[id], let number = row.number,
+              let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]],
+              let entry = rows.first, entry[kCGWindowNumber as String] as? CGWindowID == number,
+              entry[kCGWindowOwnerPID as String] as? pid_t == row.window.pid,
+              let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds), WindowGeometry.valid(rect) else {
+            return currentFrame(id)
+        }
+        return WindowGeometry.flip(rect, primaryHeight: primaryHeight)
+    }
+
     func number(for id: String) -> CGWindowID? {
         guard let record = records[id], record.window.onScreen else { return nil }
         return record.number
+    }
+
+    // The initial placement has already verified window identity and size.
+    // During a drag there is no synchronous AX round trip on the UI thread.
+    // Compare top-left AX frames so resizing from the bottom right is a
+    // single size write, even though the AppKit origin also moves.
+    func setLiveFrame(_ frame: CGRect, from previous: CGRect, for id: String) {
+        guard WindowGeometry.valid(frame), let row = records[id],
+              row.window.onScreen, !row.window.minimized else { return }
+        revision &+= 1
+        let height = primaryHeight
+        if liveWriters[id] == nil {
+            let initial = WindowGeometry.flip(previous, primaryHeight: height)
+            liveWriters[id] = LiveFrameWriter(initial: initial) { before, target in
+                for step in FrameWrite.steps(from: before, to: target) {
+                    let value: AXValue?
+                    let key: CFString
+                    switch step {
+                    case .resize(var size):
+                        value = AXValueCreate(.cgSize, &size)
+                        key = kAXSizeAttribute as CFString
+                    case .move(var origin):
+                        value = AXValueCreate(.cgPoint, &origin)
+                        key = kAXPositionAttribute as CFString
+                    }
+                    guard let value, AXUIElementSetAttributeValue(row.element, key, value) == .success else { return false }
+                }
+                return true
+            }
+        }
+        liveWriters[id]?.submit(WindowGeometry.flip(frame, primaryHeight: height))
+    }
+
+    func finishLiveFrames() {
+        for writer in liveWriters.values { writer.cancel() }
+        for writer in liveWriters.values { writer.waitForCompletion() }
+        liveWriters.removeAll(keepingCapacity: true)
     }
 
     @discardableResult

@@ -41,9 +41,9 @@ final class DesktopOverlays {
     func follow(on display: Display) {
         guard let plan = store.arrangement.plans[display.id] else { return }
         for (id, group) in plan.groups {
-            groups[id]?.follow(group, minimum: store.minimum(for: group))
+            groups[id]?.follow(group, minimum: store.minimum(for: group), live: true)
         }
-        if store.groupDrag != nil { panels.forEach { $0.orderOut(nil) } }
+        if store.groupDrag != nil { panels.filter(\.isVisible).forEach { $0.orderOut(nil) } }
     }
 
     func sync() {
@@ -135,7 +135,6 @@ final class DesktopOverlays {
 private final class SeamView: NSView {
     var vertical = false
     var changed: ((CGPoint, Bool) -> Void)?
-    private var last = 0.0
     private var hovering = false { didSet { needsDisplay = true } }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -160,8 +159,6 @@ private final class SeamView: NSView {
                      xRadius: 1.5, yRadius: 1.5).fill()
     }
     override func mouseDragged(with event: NSEvent) {
-        guard event.timestamp - last > 0.045 else { return }
-        last = event.timestamp
         changed?(NSEvent.mouseLocation, false)
     }
     override func mouseUp(with event: NSEvent) { changed?(NSEvent.mouseLocation, true) }

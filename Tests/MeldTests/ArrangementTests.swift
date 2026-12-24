@@ -8,6 +8,10 @@ import XCTest
     var front: String?
     var activated = [String]()
     var writes = 0
+    var live = [String: CGRect]()
+    var settled = 0
+    func setLiveFrame(_ frame: CGRect, from previous: CGRect, for id: String) { live[id] = frame }
+    func finishLiveFrames() { live.removeAll(); settled += 1 }
     var attempts = [String: Int]()
     var refuse = Set<String>()
     var minimumY = [String: CGFloat]()
@@ -107,6 +111,35 @@ final class ArrangementTests: XCTestCase {
         XCTAssertTrue(update().isEmpty)
         XCTAssertEqual(driver.attempts, ["a": 1, "b": 2])
         XCTAssertEqual(driver.frames["a"], driver.frames["b"])
+    }
+
+    @MainActor func testLiveMotionIsVerifiedEvenAtAnIdenticalReleasePosition() async throws {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        let id = try XCTUnwrap(state.layout.rootID)
+        func update(tracking: Bool, following: String? = nil) {
+            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10,
+                          following: following, tracking: tracking)
+        }
+        update(tracking: false)
+        state.editGroup(id) { $0.place(CGRect(x: 50, y: 120, width: 860, height: 560),
+                                      in: main.usable.insetBy(dx: 10, dy: 10)) }
+        update(tracking: true)
+        XCTAssertEqual(driver.live, manager.plans[main.id]?.targets)
+        XCTAssertEqual(driver.writes, 2)
+        update(tracking: false)
+        XCTAssertEqual(driver.settled, 1)
+        XCTAssertTrue(driver.live.isEmpty)
+        XCTAssertEqual(driver.frames["a"], manager.plans[main.id]?.targets["a"])
+        XCTAssertEqual(driver.frames["b"], manager.plans[main.id]?.targets["b"])
+        state.editGroup(id) { $0.frame = nil }
+        update(tracking: true, following: "a")
+        XCTAssertEqual(Set(driver.live.keys), ["b"])
+        manager.restoreAll(displays: [main])
+        XCTAssertEqual(driver.settled, 2)
+        XCTAssertTrue(driver.live.isEmpty)
+        XCTAssertEqual(driver.frames, initial)
     }
 
     @MainActor func testTabReactivatedAfterChangingHeightGetsNewFrame() async throws {

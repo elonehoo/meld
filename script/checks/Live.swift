@@ -101,6 +101,19 @@ enum Live {
             guard let plan = store.arrangement.plans[main.id], !plan.targets.isEmpty else { return false }
             return plan.targets.allSatisfy { id, rect in store.access.currentFrame(id) == rect }
         }
+        func liveFramesArrived() -> Bool {
+            let deadline = Date(timeIntervalSinceNow: 0.15)
+            repeat {
+                if matchesPlan() { return true }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+            } while Date() < deadline
+            if let plan = store.arrangement.plans[main.id] {
+                for (id, expected) in plan.targets {
+                    print("Fixture bounds wanted \(expected), received \(String(describing: store.access.currentFrame(id)))")
+                }
+            }
+            return false
+        }
         func panelCoversOnlyBackground(_ panel: GroupPanel, ids: [String], hidden: [String] = []) -> Bool {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
             let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -122,7 +135,7 @@ enum Live {
             }
         }
         try require(!store.mergeWindows([first, first]), "Do not merge one window with itself")
-        try require(store.mergeWindows([first, other]) && matchesPlan(), "Merge the two selected apps directly")
+        try require(store.mergeWindows([first, other]) && liveFramesArrived(), "Merge the two selected apps directly")
         try require(store.access.currentFrame(untouched) == originals[untouched], "Unselected floating window stays in place")
         guard let node = store.state.layout.node(for: first), let shell = store.overlays.groups[node] else {
             throw Failure(description: "No group panel")
@@ -153,16 +166,108 @@ enum Live {
         try require(hit === shell.header &&
                     shell.shell.hitTest(CGPoint(x: 3, y: 8)) === shell.shell && headerAccessible(),
                     "Pointer hits the tab bar and bottom-left resize edge")
+        let pacer = shell.header.dragPacer
+        var samples = [Int]()
+        for index in 0..<100 {
+            pacer.request(in: shell.header) { samples.append(index) }
+        }
+        try require(samples == [0], "The initial drag event is handled without waiting for a refresh")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+        try require(samples == [0, 99], "One display tick uses the latest pointer sample from a burst")
+        pacer.request(in: shell.header) { samples.append(100) }
+        pacer.stop()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        try require(samples == [0, 99], "Mouse-up discards a queued intermediate frame")
         let moved = CGRect(x: main.usable.minX + 68, y: main.usable.minY + 52,
                            width: min(main.usable.width - 120, 960), height: min(main.usable.height - 120, 600))
+        if ProcessInfo.processInfo.environment["MELD_CHECK_PERFORMANCE"] == "1" {
+            let base = CGRect(x: main.usable.minX + 56, y: main.usable.minY + 70,
+                              width: min(main.usable.width - 230, 1740), height: min(main.usable.height - 230, 1860))
+            shell.shell.resize?(base, true)
+            func measure(_ name: String, update: (Int, Bool) -> Void) throws {
+                // Time work done on the UI thread, separately from the time
+                // spent waiting for the next 60 Hz input and for the app to draw.
+                var times = [Double]()
+                let barNumber = CGWindowID(bar.windowNumber)
+                let shellNumber = CGWindowID(shell.windowNumber)
+                let firstNumber = store.access.number(for: first)!
+                let secondNumber = store.access.number(for: other)!
+                let own = Set([shellNumber, barNumber, firstNumber, secondNumber])
+                var onTarget = 0, together = 0, bodyCurrent = 0, shellCurrent = 0, maxDistance: CGFloat = 0
+                let primaryHeight = NSScreen.screens.first!.frame.maxY
+                func sample() throws {
+                    // One compositor snapshot for all four surfaces. Never
+                    // compare AppKit's in-process frame to a stale CG frame.
+                    let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                         kCGNullWindowID) as? [[String: Any]] ?? []
+                    var frames: [CGWindowID: CGRect] = [:]
+                    for row in rows {
+                        guard let number = row[kCGWindowNumber as String] as? CGWindowID,
+                              own.contains(number), let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                              let raw = CGRect(dictionaryRepresentation: bounds) else { continue }
+                        frames[number] = WindowGeometry.flip(raw, primaryHeight: primaryHeight)
+                        if frames.count == own.count { break }
+                    }
+                    guard let a = frames[firstNumber], let b = frames[secondNumber],
+                          let outer = frames[shellNumber], let header = frames[barNumber] else {
+                        throw Failure(description: "Benchmark windows went off-screen")
+                    }
+                    let expected = GroupFrame.content(in: outer)
+                    if a == GroupFrame.content(in: shell.frame) { bodyCurrent += 1 }
+                    if outer == shell.frame && header == bar.frame { shellCurrent += 1 }
+                    if a == expected && header.minY == a.maxY && header.width == a.width {
+                        together += 1
+                        if b == a && outer == shell.frame { onTarget += 1 }
+                    }
+                    maxDistance = max(maxDistance, abs(a.maxY - header.minY), abs(a.minX - header.minX),
+                                      abs(a.maxX - header.maxX), abs(a.minY - expected.minY))
+                }
+                let clock = ProcessInfo.processInfo
+                for step in 0..<100 {
+                    let start = clock.systemUptime
+                    let offset = 3 * (step % 60 <= 30 ? step % 60 : 60 - step % 60)
+                    update(offset, false)
+                    if step >= 10 { times.append((clock.systemUptime - start) * 1000) }
+                    let remaining = 1.0 / 60 - (clock.systemUptime - start)
+                    if remaining > 0 { RunLoop.main.run(until: Date(timeIntervalSinceNow: remaining)) }
+                    if step >= 10 { try sample() }
+                }
+                let end = clock.systemUptime
+                update(0, true)
+                let release = (clock.systemUptime - end) * 1000
+                times.sort()
+                print(String(format: "PERF %@, %d inputs: median %.2f ms, p95 %.2f ms, peak %.2f ms, release %.2f ms",
+                             name, times.count, times[times.count / 2], times[times.count * 95 / 100], times.last!, release))
+                print("Compositor samples: \(together)/\(times.count) aligned, \(onTarget) at latest target, maximum offset \(maxDistance) pt, content \(bodyCurrent), shell \(shellCurrent)")
+                try require(shell.frame == base && matchesPlan(), "No drift after \(name)")
+            }
+            try measure("move") { amount, finished in
+                shell.header.move?(CGPoint(x: amount, y: amount), finished)
+            }
+            try measure("resize") { amount, finished in
+                shell.shell.resize?(CGRect(x: base.minX, y: base.minY + CGFloat(amount),
+                                           width: base.width - CGFloat(amount), height: base.height - CGFloat(amount)), finished)
+            }
+            store.perform(.floatAll)
+            try require(originals.allSatisfy { store.access.currentFrame($0.key) == $0.value }, "Restore benchmark windows")
+            return
+        }
         shell.shell.resize?(moved, false)
-        try require(matchesPlan() && shell.frame == moved && store.resizing, "Resize both live apps before releasing the pointer")
+        try require(liveFramesArrived() && shell.frame == moved && store.resizing, "Resize both live apps before releasing the pointer")
         shell.shell.resize?(moved, true)
         let delta = CGPoint(x: 18, y: 27)
         shell.header.move?(delta, false)
         shell.header.move?(delta, true)
         let adjusted = moved.offsetBy(dx: delta.x, dy: delta.y)
         try require(matchesPlan() && shell.frame == adjusted && !store.resizing, "Dragging the frame moves both apps")
+        for i in 1...80 {
+            let delta = CGFloat(i % 2 == 0 ? -1 : 1) * CGFloat(1 + i % 15)
+            shell.header.move?(CGPoint(x: delta, y: -delta), false)
+        }
+        shell.header.move?(.zero, true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+        try require(matchesPlan() && shell.frame == adjusted && bar.frame == store.arrangement.plans[main.id]?.groups[node]?.strip,
+                    "Rapid reversals cannot overwrite the final position after release")
         try require(panelCoversOnlyBackground(shell, ids: [first], hidden: [other]) && headerAccessible(),
                     "Desktop hit testing follows the moved group")
         let target = store.access.currentFrame(first)!
@@ -217,7 +322,7 @@ enum Live {
         let manual = beforeResize.insetBy(dx: 20, dy: 22)
         _ = store.access.setFrame(manual, for: other)
         store.trackNativeResize(id: other, original: beforeResize, actual: manual, finished: false)
-        try require(matchesPlan() && store.access.currentFrame(first) == manual, "Native resize propagates to the inactive app")
+        try require(liveFramesArrived() && store.access.currentFrame(first) == manual, "Native resize propagates to the inactive app")
         store.trackNativeResize(id: other, original: beforeResize, actual: manual, finished: true)
         try require(matchesPlan() && shell.frame == GroupFrame.enclosing(manual), "The container follows native resize")
         let previous = shell.frame

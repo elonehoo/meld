@@ -291,14 +291,18 @@ final class MeldStore {
     }
 
     func apply(_ display: Display, activate: String? = nil, force: Bool = false, redraw: Bool = true,
-               following: String? = nil) {
+               following: String? = nil, preview: ViewState? = nil) {
         guard authorized else { return }
-        let state = desktops[display.id]?.space.state ?? ViewState()
+        let state = preview ?? desktops[display.id]?.space.state ?? ViewState()
         let availableIDs = Set(available(on: display).map(\.id))
         var issues = arrangement.apply(state, on: display, displays: displays, visible: availableIDs,
                                        gap: options.gap, activate: activate, force: force,
                                        following: following, tracking: resizing)
-        if !resizing, !issues.isEmpty, let plan = arrangement.plans[display.id],
+        if resizing {
+            overlays.follow(on: display)
+            return
+        }
+        if !issues.isEmpty, let plan = arrangement.plans[display.id],
            accommodate(issues, plan: plan, on: display), let revised = desktops[display.id]?.space.state {
             issues = arrangement.apply(revised, on: display, displays: displays, visible: availableIDs,
                                        gap: options.gap, activate: activate, force: true)
@@ -309,7 +313,6 @@ final class MeldStore {
                 return access.currentFrame(id) != target
             }
         }
-        if resizing { overlays.follow(on: display) }
         if redraw { overlays.sync() }
         if activate == nil, NSApp.isActive { NSApp.mainWindow?.orderFront(nil) }
     }

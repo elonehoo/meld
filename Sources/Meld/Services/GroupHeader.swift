@@ -27,6 +27,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     private var origin = CGPoint.zero
     private var dragging = false
     private var tearing = false
+    let dragPacer = DragPacer()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -231,6 +232,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     override func mouseExited(with event: NSEvent) { hover = nil; needsDisplay = true }
 
     override func mouseDown(with event: NSEvent) {
+        dragPacer.stop()
         NSApp.preventWindowOrdering()
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
         pressed = part(at: convert(event.locationInWindow, from: nil))
@@ -252,7 +254,10 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         if pressed == .grip {
             dragging = true
             NSCursor.closedHand.set()
-            move?(offset, false)
+            dragPacer.request(in: self) { [weak self] in
+                guard let self else { return }
+                self.move?(self.delta, false)
+            }
         } else if case .tab = pressed {
             dragging = true
             tearing = !bounds.insetBy(dx: -10, dy: -12).contains(convert(event.locationInWindow, from: nil))
@@ -261,6 +266,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     }
 
     override func mouseUp(with event: NSEvent) {
+        dragPacer.stop()
         guard let part = pressed else { return }
         pressed = nil
         needsDisplay = true

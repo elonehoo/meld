@@ -4,6 +4,8 @@ import MeldCore
 struct GroupDrag {
     let plan: Plan
     let state: ViewState
+    var last: ViewState?
+    var recorded = false
 }
 
 struct GroupMagnification {
@@ -110,21 +112,24 @@ extension MeldStore {
     }
 
     private func track(_ finished: Bool, following: String? = nil, _ update: (inout ViewState, Plan) -> Void) {
-        guard let start = groupDrag ?? arrangement.plans[selected].map({ GroupDrag(plan: $0, state: state) }) else {
+        guard var start = groupDrag ?? arrangement.plans[selected].map({ GroupDrag(plan: $0, state: state) }) else {
             if finished { resizing = false; groupDrag = nil }
             return
         }
         var next = start.state
         update(&next, start.plan)
-        // No history entry for an initial click without motion. A complete drag
-        // is one undo step, even if the pointer returns to its starting point.
-        if next != state {
-            desktop.space.change(record: groupDrag == nil) { $0 = next }
-            groupDrag = start
+        if !finished, next == start.last { return }
+        // Don't re-render the control center behind the user's apps on every
+        // input. If the preview itself is being edited, keep it live.
+        if (finished || controlVisible), next != state {
+            desktop.space.change(record: !start.recorded) { $0 = next }
+            start.recorded = true
         }
         resizing = !finished
-        if finished { groupDrag = nil }
-        apply(screen, force: finished, redraw: finished, following: finished ? nil : following)
+        start.last = next
+        groupDrag = finished ? nil : start
+        apply(screen, force: finished, redraw: finished, following: finished ? nil : following,
+              preview: finished ? nil : next)
         if finished { persist() }
     }
 

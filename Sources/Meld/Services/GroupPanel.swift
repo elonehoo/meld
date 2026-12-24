@@ -18,6 +18,7 @@ final class GroupPanel: NSPanel {
     private var active = ""
     private var groupID = UUID()
     private var settle: Task<Void, Never>?
+    private var lastGeometry: GroupFrame?
 
     init(frame: CGRect) {
         super.init(contentRect: frame, styleMask: [.nonactivatingPanel, .borderless],
@@ -53,6 +54,8 @@ final class GroupPanel: NSPanel {
 
     override func orderOut(_ sender: Any?) {
         settle?.cancel()
+        shell.dragPacer.stop()
+        header.dragPacer.stop()
         tabs.orderOut(sender)
         super.orderOut(sender)
     }
@@ -161,19 +164,35 @@ final class GroupPanel: NSPanel {
         tabs.order(.above, relativeTo: Int(front))
     }
 
-    private func placeTabs(_ rect: CGRect) {
-        if tabs.frame != rect {
+    private func placeTabs(_ rect: CGRect, live: Bool = false) {
+        if tabs.frame.size != rect.size {
             tabs.setFrame(rect, display: false)
             header.needsLayout = true
+        } else if tabs.frame.origin != rect.origin {
+            tabs.setFrameOrigin(rect.origin)
         }
+        guard !live else { return }
         header.layoutSubtreeIfNeeded()
         header.displayIfNeeded()
     }
 
-    func follow(_ group: GroupFrame, minimum: CGSize) {
-        if frame != group.outer { setFrame(group.outer, display: false) }
-        placeTabs(group.strip)
+    func follow(_ group: GroupFrame, minimum: CGSize, live: Bool = false) {
+        if live && lastGeometry == group { return }
+        lastGeometry = group
+        let resized = frame.size != group.outer.size
+        if resized {
+            setFrame(group.outer, display: false)
+        } else if frame.origin != group.outer.origin {
+            setFrameOrigin(group.outer.origin)
+        }
+        var bar = group.strip
+        if live && header.needsBackdrop {
+            bar.size.height = tabs.frame.height
+            bar.origin.y = group.outer.maxY - bar.height
+        }
+        placeTabs(bar, live: live)
         shell.configure(group, minimum: minimum)
+        guard !live else { return }
         shell.layoutSubtreeIfNeeded()
         shell.displayIfNeeded()
     }
@@ -237,10 +256,12 @@ enum Rim: CaseIterable {
 
 @MainActor
 final class GroupSurface: NSView {
+    let dragPacer = DragPacer()
     var resize: ((CGRect, Bool) -> Void)?
     var slide: ((CGFloat, Bool) -> Void)?
     var bringForward: (() -> Void)?
     private var divider: CGRect?
+    private var outerSize = CGSize.zero
     private var minimum = CGSize.zero
     private var drag: (origin: CGPoint, initial: CGRect, edge: Rim?, divider: CGFloat?)?
     private let material: NSView
@@ -287,6 +308,7 @@ final class GroupSurface: NSView {
 
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
             layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
             well.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
             grip.layer?.backgroundColor = NSColor.secondaryLabelColor.cgColor
@@ -295,14 +317,20 @@ final class GroupSurface: NSView {
 
     func configure(_ group: GroupFrame, minimum: CGSize) {
         self.minimum = minimum
-        divider = group.divider?.offsetBy(dx: -group.outer.minX, dy: -group.outer.minY)
+        let local = group.divider?.offsetBy(dx: -group.outer.minX, dy: -group.outer.minY)
+        guard outerSize != group.outer.size || divider != local else { return }
+        outerSize = group.outer.size
+        divider = local
         needsLayout = true
         window?.invalidateCursorRects(for: self)
     }
 
     override func layout() {
         super.layout()
-        material.frame = bounds
+        // The native application windows cover the interior. Limit the
+        // backdrop filter to the visible title region and its corner radius.
+        let band = min(bounds.height, GroupFrame.header + 17)
+        material.frame = CGRect(x: 0, y: bounds.maxY - band, width: bounds.width, height: band)
         well.frame = GroupFrame.content(in: bounds)
         grip.isHidden = divider == nil
         if let d = divider { grip.frame = CGRect(x: d.midX - 1.5, y: d.midY - 15, width: 3, height: 30) }
@@ -338,6 +366,7 @@ final class GroupSurface: NSView {
     override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        dragPacer.stop()
         NSApp.preventWindowOrdering()
         guard let frame = window?.frame else { return }
         let point = convert(event.locationInWindow, from: nil)
@@ -358,8 +387,11 @@ final class GroupSurface: NSView {
         }
     }
 
-    override func mouseDragged(with event: NSEvent) { updateDrag(finished: false) }
+    override func mouseDragged(with event: NSEvent) {
+        dragPacer.request(in: self) { [weak self] in self?.updateDrag(finished: false) }
+    }
     override func mouseUp(with event: NSEvent) {
+        dragPacer.stop()
         updateDrag(finished: true)
         drag = nil
     }

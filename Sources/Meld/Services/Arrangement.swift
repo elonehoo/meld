@@ -4,6 +4,8 @@ import MeldCore
 @MainActor protocol WindowDriver: AnyObject {
     func currentFrame(_ id: String) -> CGRect?
     func setFrame(_ frame: CGRect, for id: String) -> CGRect?
+    func setLiveFrame(_ frame: CGRect, from previous: CGRect, for id: String)
+    func finishLiveFrames()
     func raise(_ id: String, activate: Bool)
 }
 
@@ -54,6 +56,7 @@ final class Arrangement {
     private var failed = Set<String>()
     private var unresolved: [String: CGRect] = [:]
     private var bottomLimits: [String: (display: Display, y: CGFloat)] = [:]
+    private var liveWindows = Set<String>()
     private(set) var plans: [String: Plan] = [:]
 
     init(_ driver: WindowDriver) { self.driver = driver }
@@ -83,6 +86,8 @@ final class Arrangement {
     }
 
     func restoreAll(displays: [Display]) {
+        driver.finishLiveFrames()
+        liveWindows.removeAll()
         for id in Array(originals.keys) { restore(id, displays: displays) }
         plans.removeAll()
     }
@@ -141,6 +146,11 @@ final class Arrangement {
     func apply(_ state: ViewState, on display: Display, displays: [Display], visible: Set<String>,
                gap: CGFloat, activate: String? = nil, force: Bool = false,
                following: String? = nil, tracking: Bool = false) -> Set<String> {
+        let settling = tracking ? Set<String>() : liveWindows
+        if !settling.isEmpty {
+            driver.finishLiveFrames()
+            liveWindows.removeAll(keepingCapacity: true)
+        }
         let plan = Plan(state: state, bounds: display.usable, visible: visible, gap: gap,
                         bottomLimits: bottomLimits.compactMapValues { $0.display == display ? $0.y : nil })
         let old = plans[display.id]
@@ -157,10 +167,16 @@ final class Arrangement {
         for (id, frame) in plan.targets {
             owners[id] = display.id
             guard id != following else { continue }
-            if !force, old?.targets[id] == frame, !failed.contains(id) {
+            if !force, old?.targets[id] == frame, !failed.contains(id), !settling.contains(id) {
                 guard newlyActive.contains(id) || activate == id, driver.currentFrame(id) != frame else { continue }
             }
             unresolved[id] = nil
+            if tracking, let previous = old?.targets[id], originals[id] != nil {
+                guard previous != frame else { continue }
+                liveWindows.insert(id)
+                driver.setLiveFrame(frame, from: previous, for: id)
+                continue
+            }
             if originals[id] == nil {
                 guard let before = driver.currentFrame(id) else { issues.insert(id); failed.insert(id); continue }
                 remember(id, frame: before)

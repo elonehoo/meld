@@ -156,7 +156,9 @@ final class InputMonitor {
             guard drag != nil else { return }
             // Native window tracking can swallow drag/up events. Sample only
             // while a possible title-bar or edge drag is held.
-            let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
+            let screen = NSScreen.screens.first { $0.frame.contains(point) }
+            let frequency = min(120, max(60, screen?.maximumFramesPerSecond ?? 60))
+            let timer = Timer(timeInterval: 1.0 / Double(frequency), repeats: true) { [weak self] timer in
                 MainActor.assumeIsolated {
                     guard let self, self.poll === timer else { timer.invalidate(); return }
                     self.sample(NSEvent.mouseLocation, flags: NSEvent.modifierFlags,
@@ -176,7 +178,7 @@ final class InputMonitor {
         guard store.authorized, !store.stopped else { clear(); return }
         let id = candidate.id
         let previousFrame = candidate.liveFrame
-        candidate.observe(point, frame: store.access.currentFrame(id))
+        candidate.observe(point, frame: held ? store.access.liveFrame(id) : store.access.currentFrame(id))
         drag = candidate
         if let actual = candidate.liveFrame {
             if previousFrame == nil, let source = store.displays.owner(of: candidate.original) {

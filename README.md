@@ -95,6 +95,8 @@ CONFIGURATION=release ./script/build_and_run.sh --build
 
 `./script/check_windows.sh` 是单独的桌面测试，要求执行它的终端已有辅助功能权限。脚本创建两个临时测试应用，只排列它们的三个窗口。已有屏幕录制权限时还会测试缩略图。脚本不会申请权限。
 
+运行 `MELD_CHECK_PERFORMANCE=1 ./script/check_windows.sh` 可以测量整组移动和缩放。每个动作预热 10 次后采样 90 次，分别报告 Meld 处理输入的耗时、屏幕上窗口与外框的对齐情况，以及松手后的最终位置。不同 App 自身的绘制速度也会影响实际流畅度。
+
 本机只有一个 Apple Development 身份时，构建脚本会使用它签名。多身份时可通过 `CODE_SIGN_IDENTITY` 指定同一身份。没有指定且无法唯一选择时，新安装会使用临时签名，重编译后可能需要重新授权。构建脚本不上传应用或提交 Apple 公证。
 
 交互参考 [TrellisWM 演示](https://trelliswm.app/how-it-works/) 与 [快捷键指南](https://trelliswm.app/docs/)。Meld 是独立实现的应用。
