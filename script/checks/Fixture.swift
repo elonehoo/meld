@@ -1,0 +1,36 @@
+import AppKit
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let number = Int(CommandLine.arguments[1])!
+var windows = [NSWindow]()
+for i in 0..<number {
+    let frame = NSRect(x: 65 + i * 320, y: 80 + i * 180, width: 290, height: 140)
+    let window = NSWindow(contentRect: frame, styleMask: [.titled, .miniaturizable, .closable, .resizable],
+                          backing: .buffered, defer: false)
+    window.title = number == 1 ? "文稿" : "笔记 \(i + 1)"
+    let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
+    view.wantsLayer = true
+    view.layer?.backgroundColor = (number == 1 ? NSColor.systemBlue : NSColor.systemTeal).withAlphaComponent(0.06).cgColor
+    let label = NSTextField(labelWithString: number == 1 ? "项目文稿" : "随手记")
+    label.font = .systemFont(ofSize: 24, weight: .bold)
+    let field = NSTextField(string: number == 1 ? "编辑文稿" : "添加一条笔记")
+    field.isBordered = false
+    field.drawsBackground = false
+    field.font = .systemFont(ofSize: 15)
+    field.textColor = .secondaryLabelColor
+    for control in [label, field] {
+        control.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(control)
+        control.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 22).isActive = true
+    }
+    label.topAnchor.constraint(equalTo: view.topAnchor, constant: 26).isActive = true
+    field.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 14).isActive = true
+    window.contentView = view
+    window.makeFirstResponder(nil)
+    window.isReleasedWhenClosed = false
+    window.orderFrontRegardless()
+    windows.append(window)
+}
+DispatchQueue.main.asyncAfter(deadline: .now() + 15) { app.terminate(nil) }
+app.run()
