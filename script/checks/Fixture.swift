@@ -3,7 +3,14 @@ import AppKit
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let number = Int(CommandLine.arguments[1])!
+// Seconds this app needs whenever one of its windows gets another frame.
+let work = CommandLine.arguments.count > 2 ? Double(CommandLine.arguments[2])! : 0
 var windows = [NSWindow]()
+if work > 0 {
+    for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in Thread.sleep(forTimeInterval: work) }
+    }
+}
 for i in 0..<number {
     let frame = NSRect(x: 65 + i * 320, y: 80 + i * 180, width: 290, height: 140)
     let window = NSWindow(contentRect: frame, styleMask: [.titled, .miniaturizable, .closable, .resizable],
@@ -32,5 +39,5 @@ for i in 0..<number {
     window.orderFrontRegardless()
     windows.append(window)
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + 15) { app.terminate(nil) }
+DispatchQueue.main.asyncAfter(deadline: .now() + 25) { app.terminate(nil) }
 app.run()

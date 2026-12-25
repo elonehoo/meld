@@ -53,12 +53,13 @@ enum Live {
         app.setActivationPolicy(.accessory)
         guard WindowAccess.trusted else { throw Failure(description: "Terminal lacks Accessibility permission") }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1])
+        let benchmark = ProcessInfo.processInfo.environment["MELD_CHECK_PERFORMANCE"] == "1"
         var fixtures = [Process]()
         defer { for p in fixtures where p.isRunning { p.terminate() } }
         for index in 1...2 {
             let process = Process()
             process.executableURL = directory.appendingPathComponent("Fixture\(index).app/Contents/MacOS/Fixture")
-            process.arguments = [String(index)]
+            process.arguments = [String(index)] + (benchmark && index == 2 ? ["0.03"] : [])
             try process.run()
             fixtures.append(process)
         }
@@ -101,18 +102,27 @@ enum Live {
             guard let plan = store.arrangement.plans[main.id], !plan.targets.isEmpty else { return false }
             return plan.targets.allSatisfy { id, rect in store.access.currentFrame(id) == rect }
         }
-        func liveFramesArrived() -> Bool {
-            let deadline = Date(timeIntervalSinceNow: 0.15)
+        func wait(_ seconds: Double = 0.4, until ready: () -> Bool) -> Bool {
+            let deadline = Date(timeIntervalSinceNow: seconds)
             repeat {
-                if matchesPlan() { return true }
+                if ready() { return true }
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
             } while Date() < deadline
-            if let plan = store.arrangement.plans[main.id] {
-                for (id, expected) in plan.targets {
-                    print("Fixture bounds wanted \(expected), received \(String(describing: store.access.currentFrame(id)))")
+            return false
+        }
+        // The app's own windows wait in a corner. macOS keeps a sliver of the
+        // title bar on the display.
+        func outOfSight(_ ids: String...) -> Bool {
+            wait {
+                ids.allSatisfy { id in
+                    guard let frame = store.access.currentFrame(id) else { return false }
+                    let visible = main.frame.intersection(frame)
+                    return visible.isNull || visible.width <= 1 && visible.height <= 40
                 }
             }
-            return false
+        }
+        func stage() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && $0.alphaValue > 0 && $0.frame == main.frame && $0.ignoresMouseEvents }
         }
         func panelCoversOnlyBackground(_ panel: GroupPanel, ids: [String], hidden: [String] = []) -> Bool {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
@@ -135,7 +145,7 @@ enum Live {
             }
         }
         try require(!store.mergeWindows([first, first]), "Do not merge one window with itself")
-        try require(store.mergeWindows([first, other]) && liveFramesArrived(), "Merge the two selected apps directly")
+        try require(store.mergeWindows([first, other]) && wait(until: matchesPlan), "Merge the two selected apps directly")
         try require(store.access.currentFrame(untouched) == originals[untouched], "Unselected floating window stays in place")
         guard let node = store.state.layout.node(for: first), let shell = store.overlays.groups[node] else {
             throw Failure(description: "No group panel")
@@ -166,6 +176,27 @@ enum Live {
         try require(hit === shell.header &&
                     shell.shell.hitTest(CGPoint(x: 3, y: 8)) === shell.shell && headerAccessible(),
                     "Pointer hits the tab bar and bottom-left resize edge")
+        // The edges of the apps are those of the container. Presses there have
+        // to reach Meld, and all others the app.
+        func gripsReachable(_ inside: [String]) -> Bool {
+            guard let group = store.arrangement.plans[main.id]?.groups[node] else { return false }
+            let outer = group.outer, free = outer.insetBy(dx: GroupFrame.hold + 1, dy: GroupFrame.corner + 2)
+            var handles = [outer.minX - 3, outer.minX + 2, outer.maxX - 2, outer.maxX + 3].map { CGPoint(x: $0, y: outer.midY) }
+            handles += [outer.minY - 3, outer.minY + 2, outer.maxY - 2, outer.maxY + 3].map { CGPoint(x: outer.midX - 40, y: $0) }
+            handles += [outer.minX + 8, outer.maxX - 8].flatMap { x in
+                [outer.minY + 8, outer.maxY - 8].map { CGPoint(x: x, y: $0) }
+            }
+            if let divider = group.divider { handles += [1, 4, 8].map { CGPoint(x: divider.minX + $0, y: divider.midY) } }
+            let own = Set(NSApp.windows.map(\.windowNumber)).subtracting([bar.windowNumber])
+            func window(at point: CGPoint) -> Int { NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) }
+            return handles.allSatisfy { own.contains(window(at: $0)) } && inside.allSatisfy { id in
+                guard let pane = group.panes[id], let number = store.access.number(for: id) else { return false }
+                return [max(free.minX, pane.minX + 1), pane.midX, min(free.maxX, pane.maxX - 1)].allSatisfy { x in
+                    [free.minY, pane.midY, pane.maxY - 1].allSatisfy { window(at: CGPoint(x: x, y: $0)) == Int(number) }
+                }
+            }
+        }
+        try require(wait(1) { gripsReachable([first]) }, "The edges belong to Meld, everything between them to the app")
         let pacer = shell.header.dragPacer
         var samples = [Int]()
         for index in 0..<100 {
@@ -180,71 +211,62 @@ enum Live {
         try require(samples == [0, 99], "Mouse-up discards a queued intermediate frame")
         let moved = CGRect(x: main.usable.minX + 68, y: main.usable.minY + 52,
                            width: min(main.usable.width - 120, 960), height: min(main.usable.height - 120, 600))
-        if ProcessInfo.processInfo.environment["MELD_CHECK_PERFORMANCE"] == "1" {
+        if benchmark {
             let base = CGRect(x: main.usable.minX + 56, y: main.usable.minY + 70,
                               width: min(main.usable.width - 230, 1740), height: min(main.usable.height - 230, 1860))
             shell.shell.resize?(base, true)
-            func measure(_ name: String, update: (Int, Bool) -> Void) throws {
+            func measure(_ name: String, hold: () -> Void, update: (Int, Bool) -> Void) throws {
                 // Time work done on the UI thread, separately from the time
-                // spent waiting for the next 60 Hz input and for the app to draw.
+                // spent waiting for the next 60 Hz input.
                 var times = [Double]()
-                let barNumber = CGWindowID(bar.windowNumber)
-                let shellNumber = CGWindowID(shell.windowNumber)
-                let firstNumber = store.access.number(for: first)!
-                let secondNumber = store.access.number(for: other)!
-                let own = Set([shellNumber, barNumber, firstNumber, secondNumber])
-                var onTarget = 0, together = 0, bodyCurrent = 0, shellCurrent = 0, maxDistance: CGFloat = 0
-                let primaryHeight = NSScreen.screens.first!.frame.maxY
-                func sample() throws {
-                    // One compositor snapshot for all four surfaces. Never
-                    // compare AppKit's in-process frame to a stale CG frame.
-                    let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                         kCGNullWindowID) as? [[String: Any]] ?? []
-                    var frames: [CGWindowID: CGRect] = [:]
-                    for row in rows {
-                        guard let number = row[kCGWindowNumber as String] as? CGWindowID,
-                              own.contains(number), let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                              let raw = CGRect(dictionaryRepresentation: bounds) else { continue }
-                        frames[number] = WindowGeometry.flip(raw, primaryHeight: primaryHeight)
-                        if frames.count == own.count { break }
+                let ids = [first, other]
+                try require(wait { ids.allSatisfy { store.access.liveFrame($0) == store.arrangement.plans[main.id]?.targets[$0] } },
+                            "Both apps are back before the next drag")
+                var places = ids.map { [store.access.liveFrame($0)!] }
+                func observe() {
+                    for (index, id) in ids.enumerated() {
+                        if let now = store.access.liveFrame(id), places[index].last != now { places[index].append(now) }
                     }
-                    guard let a = frames[firstNumber], let b = frames[secondNumber],
-                          let outer = frames[shellNumber], let header = frames[barNumber] else {
-                        throw Failure(description: "Benchmark windows went off-screen")
-                    }
-                    let expected = GroupFrame.content(in: outer)
-                    if a == GroupFrame.content(in: shell.frame) { bodyCurrent += 1 }
-                    if outer == shell.frame && header == bar.frame { shellCurrent += 1 }
-                    if a == expected && header.minY == a.maxY && header.width == a.width {
-                        together += 1
-                        if b == a && outer == shell.frame { onTarget += 1 }
-                    }
-                    maxDistance = max(maxDistance, abs(a.maxY - header.minY), abs(a.minX - header.minX),
-                                      abs(a.maxX - header.maxX), abs(a.minY - expected.minY))
                 }
                 let clock = ProcessInfo.processInfo
+                hold()
                 for step in 0..<100 {
                     let start = clock.systemUptime
-                    let offset = 3 * (step % 60 <= 30 ? step % 60 : 60 - step % 60)
+                    // Always a new position. Going back over old ones is cheaper.
+                    let offset = step * 3 / 2
                     update(offset, false)
+                    CATransaction.flush()
                     if step >= 10 { times.append((clock.systemUptime - start) * 1000) }
+                    observe()
                     let remaining = 1.0 / 60 - (clock.systemUptime - start)
                     if remaining > 0 { RunLoop.main.run(until: Date(timeIntervalSinceNow: remaining)) }
-                    if step >= 10 { try sample() }
                 }
+                let trips = places.map { $0.count - 1 }
+                try require(stage() != nil, "The stand-in is on screen")
                 let end = clock.systemUptime
                 update(0, true)
                 let release = (clock.systemUptime - end) * 1000
                 times.sort()
                 print(String(format: "PERF %@, %d inputs: median %.2f ms, p95 %.2f ms, peak %.2f ms, release %.2f ms",
                              name, times.count, times[times.count / 2], times[times.count * 95 / 100], times.last!, release))
-                print("Compositor samples: \(together)/\(times.count) aligned, \(onTarget) at latest target, maximum offset \(maxDistance) pt, content \(bodyCurrent), shell \(shellCurrent)")
-                try require(shell.frame == base && matchesPlan(), "No drift after \(name)")
+                print("App windows moved during the drag: \(trips[0]) and \(trips[1]) times, the second app is slow")
+                if trips != [1, 1] { print("Observed places: \(places)") }
+                try require(trips == [1, 1] && shell.frame == base && matchesPlan(), "One trip out, one back and no drift after \(name)")
             }
-            try measure("move") { amount, finished in
+            shell.header.hold?(true)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+            let press = ProcessInfo.processInfo.systemUptime
+            shell.header.move?(CGPoint(x: 40, y: 0), false)
+            let card = NSApp.windows.first { $0.frame == main.frame && $0.ignoresMouseEvents }?.contentView?.subviews.first
+            let start = card?.frame.origin
+            try require(card != nil && wait { card?.frame.origin != start }, "The stand-in follows the pointer")
+            print(String(format: "PERF first step after %.0f ms", (ProcessInfo.processInfo.systemUptime - press) * 1000))
+            shell.header.move?(.zero, true)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+            try measure("move", hold: { shell.header.hold?(true) }) { amount, finished in
                 shell.header.move?(CGPoint(x: amount, y: amount), finished)
             }
-            try measure("resize") { amount, finished in
+            try measure("resize", hold: { shell.shell.hold?(true) }) { amount, finished in
                 shell.shell.resize?(CGRect(x: base.minX, y: base.minY + CGFloat(amount),
                                            width: base.width - CGFloat(amount), height: base.height - CGFloat(amount)), finished)
             }
@@ -252,9 +274,21 @@ enum Live {
             try require(originals.allSatisfy { store.access.currentFrame($0.key) == $0.value }, "Restore benchmark windows")
             return
         }
+        shell.header.hold?(true)
+        shell.header.hold?(false)
+        try require(stage() == nil && shell.alphaValue == 1 && matchesPlan(), "A click on the frame leaves the apps alone")
+        let sizes = [first, other].map { store.access.currentFrame($0)!.size }
+        shell.shell.hold?(true)
         shell.shell.resize?(moved, false)
-        try require(liveFramesArrived() && shell.frame == moved && store.resizing, "Resize both live apps before releasing the pointer")
+        try require(outOfSight(first, other) && wait { shell.alphaValue == 0 && bar.alphaValue == 0 } && store.resizing && stage() != nil,
+                    "One window of Meld stands in for the whole group during a drag")
+        for inset in 1...30 { shell.shell.resize?(moved.insetBy(dx: CGFloat(inset), dy: CGFloat(inset)), false) }
+        try require(outOfSight(first, other) && [first, other].map { store.access.currentFrame($0)!.size } == sizes,
+                    "Neither app is asked to draw before the pointer is released")
         shell.shell.resize?(moved, true)
+        shell.shell.hold?(false)
+        try require(matchesPlan() && shell.frame == moved && shell.alphaValue == 1 && bar.alphaValue == 1 &&
+                    store.arrangement.away.isEmpty && wait { stage() == nil }, "Both apps return in their final frame")
         let delta = CGPoint(x: 18, y: 27)
         shell.header.move?(delta, false)
         shell.header.move?(delta, true)
@@ -311,6 +345,7 @@ enum Live {
         try require(panelCoversOnlyBackground(shell, ids: [first, other]) && matchesPlan() &&
                     store.access.currentFrame(first)!.maxX < store.access.currentFrame(other)!.minX,
                     "Both apps remain interactive above one split container")
+        try require(wait(1) { gripsReachable([first, other]) }, "The divider belongs to Meld as well")
         shell.shell.slide?(shell.frame.minX + shell.frame.width * 0.4, true)
         let ratio = store.state.groups?[node]?.split
         try require(matchesPlan() && abs((ratio ?? 0) - 0.4) < 0.01, "Split handle changes real pane widths")
@@ -322,15 +357,23 @@ enum Live {
         let manual = beforeResize.insetBy(dx: 20, dy: 22)
         _ = store.access.setFrame(manual, for: other)
         store.trackNativeResize(id: other, original: beforeResize, actual: manual, finished: false)
-        try require(liveFramesArrived() && store.access.currentFrame(first) == manual, "Native resize propagates to the inactive app")
+        try require(outOfSight(first) && store.access.currentFrame(other) == manual && wait { shell.alphaValue == 0 } &&
+                    stage()?.level == .normal,
+                    "The window being resized stays, its container is drawn around it")
         store.trackNativeResize(id: other, original: beforeResize, actual: manual, finished: true)
         try require(matchesPlan() && shell.frame == GroupFrame.enclosing(manual), "The container follows native resize")
         let previous = shell.frame
         let center = CGPoint(x: previous.midX, y: previous.midY)
         store.scaleGroup(node, from: previous, by: 0.85, around: center, finished: false)
+        try require(outOfSight(first, other), "Pinching uses the same stand-in")
         store.scaleGroup(node, from: previous, by: 0.7, around: center, finished: true)
         try require(matchesPlan() && abs(shell.frame.width - previous.width * 0.7) <= 1,
                     "Continuous scaling uses the initial gesture frame")
+        shell.header.move?(CGPoint(x: 40, y: 0), false)
+        let lost = shell.frame.offsetBy(dx: 40, dy: 0)
+        try require(outOfSight(first, other) && wait(3) { !store.resizing } && matchesPlan() && shell.frame == lost,
+                    "A drag without a mouse-up still brings the apps back")
+        store.perform(.back)
         store.perform(.back)
         try require(matchesPlan() && shell.frame == previous, "One undo restores an entire scaling gesture")
         store.dock(untouched, edge: .center, target: first, activate: true)
@@ -349,6 +392,11 @@ enum Live {
                     "Dissolving a group restores each original frame and removes the shell")
         store.arrange(.left)
         try require(matchesPlan() && store.limits.isEmpty, "Physical frames match the three-way split")
+        let seam = store.arrangement.plans[main.id]!.layout.seams.first { $0.vertical }!
+        store.resize(seam.id, ratio: 0.4, finished: false)
+        try require(outOfSight(first, other, untouched) && stage() != nil, "Dragging a divider uses the stand-in for plain windows")
+        store.resize(seam.id, ratio: 0.45, finished: true)
+        try require(matchesPlan() && store.arrangement.away.isEmpty && wait { stage() == nil }, "Both sides of the divider return resized")
         if CGPreflightScreenCaptureAccess() {
             store.controlVisible = true
             store.options.previews = true

@@ -139,6 +139,21 @@ final class DragTests: XCTestCase {
         XCTAssertFalse(drag.canDock(docking: true, requireOption: false, optionPressed: true))
     }
 
+    func testContainerFollowsBeforeTheWindowLeavesIt() throws {
+        let start = CGPoint(x: original.midX, y: original.maxY - 50)
+        func moving(_ plan: Plan, by distance: CGFloat) throws -> Bool {
+            let frame = try XCTUnwrap(plan.targets["A"])
+            var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [item("A", frame: frame)], plans: [plan],
+                                                      docking: true, current: { _ in frame }))
+            drag.observe(CGPoint(x: start.x + distance, y: start.y), frame: frame.offsetBy(dx: distance, dy: 0))
+            return drag.moving
+        }
+        XCTAssertFalse(try moving(plan(["A", "B"]), by: 2))
+        XCTAssertTrue(try moving(plan(["A", "B"]), by: 4))
+        XCTAssertFalse(try moving(plan(["A"]), by: 4))
+        XCTAssertTrue(try moving(plan(["A"]), by: 9))
+    }
+
     func testOptionMovesOneGroupMemberWithoutLiveChanges() throws {
         let group = plan(["A", "B"])
         let frame = try XCTUnwrap(group.targets["A"])
@@ -169,5 +184,54 @@ final class DragTests: XCTestCase {
             XCTAssertEqual(drag.liveFrame, ids.count > 1 ? moved : nil)
             XCTAssertEqual(drag.canDock(docking: true, requireOption: false, optionPressed: false), ids.count == 1)
         }
+    }
+
+    func testContainerAimsAtWhereTheDraggedWindowWillBe() {
+        let refresh = 1.0 / 60, size = CGSize(width: 700, height: 500)
+        func window(_ x: CGFloat, _ y: CGFloat = 300) -> CGRect { CGRect(origin: CGPoint(x: x, y: y), size: size) }
+        var forecast = DragForecast()
+        // Two positions say too little about the speed.
+        XCTAssertEqual(forecast.aim(window(100), at: 0, refresh: refresh), window(100))
+        XCTAssertEqual(forecast.aim(window(110), at: refresh, refresh: refresh), window(110))
+        var time = refresh
+        for step in 2...20 {
+            time = Double(step) * refresh
+            let aim = forecast.aim(window(100 + CGFloat(step) * 10, 300 - CGFloat(step) * 5), at: time, refresh: refresh)
+            guard step > 4 else { continue }
+            XCTAssertEqual(aim.minX, 100 + (CGFloat(step) + DragForecast.lead) * 10, accuracy: 1)
+            XCTAssertEqual(aim.minY, 300 - (CGFloat(step) + DragForecast.lead) * 5, accuracy: 1)
+            XCTAssertEqual(aim.size, size)
+        }
+        // Once the window rests, so does its container.
+        var aim = CGRect.zero
+        for _ in 0..<4 { time += refresh; aim = forecast.aim(window(300, 200), at: time, refresh: refresh) }
+        XCTAssertEqual(aim, window(300, 200))
+    }
+
+    func testContainerAimsAtWhereADraggedEdgeWillBe() {
+        let refresh = 1.0 / 60
+        var forecast = DragForecast()
+        for step in 0..<20 {
+            // The left and the bottom edge follow the pointer, the others stay.
+            let distance = CGFloat(step) * 12
+            let frame = CGRect(x: 100 + distance, y: 200 + distance / 2, width: 900 - distance, height: 700 - distance / 2)
+            let aim = forecast.aim(frame, at: Double(step) * refresh, refresh: refresh)
+            guard step > 4 else { continue }
+            XCTAssertEqual(aim.minX, frame.minX + DragForecast.lead * 12, accuracy: 1)
+            XCTAssertEqual(aim.minY, frame.minY + DragForecast.lead * 6, accuracy: 1)
+            XCTAssertEqual(aim.maxX, 1000)
+            XCTAssertEqual(aim.maxY, 900)
+        }
+    }
+
+    func testForecastStartsOverAfterAPause() {
+        let refresh = 1.0 / 60
+        var forecast = DragForecast()
+        let start = CGRect(x: 0, y: 0, width: 400, height: 300)
+        for step in 0..<5 {
+            _ = forecast.aim(start.offsetBy(dx: CGFloat(step) * 20, dy: 0), at: Double(step) * refresh, refresh: refresh)
+        }
+        let later = start.offsetBy(dx: 300, dy: 0)
+        XCTAssertEqual(forecast.aim(later, at: 1, refresh: refresh), later)
     }
 }

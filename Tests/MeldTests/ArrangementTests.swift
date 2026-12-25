@@ -8,10 +8,7 @@ import XCTest
     var front: String?
     var activated = [String]()
     var writes = 0
-    var live = [String: CGRect]()
-    var settled = 0
-    func setLiveFrame(_ frame: CGRect, from previous: CGRect, for id: String) { live[id] = frame }
-    func finishLiveFrames() { live.removeAll(); settled += 1 }
+    var sent = [[String: CGRect]]()
     var attempts = [String: Int]()
     var refuse = Set<String>()
     var minimumY = [String: CGFloat]()
@@ -27,6 +24,11 @@ import XCTest
         writes += 1
         return actual
     }
+    func send(_ frames: [String: CGRect], from current: [String: CGRect]) {
+        sent.append(frames)
+        for (id, frame) in frames where !refuse.contains(id) { self.frames[id] = frame }
+    }
+    func waitForArrivals() {}
     func raise(_ id: String, activate: Bool) {
         front = id
         if activate { activated.append(id) }
@@ -54,7 +56,7 @@ final class ArrangementTests: XCTestCase {
         apply()
         let plan = try XCTUnwrap(manager.plans[main.id])
         XCTAssertEqual(plan.tabs.count, 1)
-        XCTAssertEqual(driver.frames["a"], CGRect(x: 16, y: 16, width: 1408, height: 786))
+        XCTAssertEqual(driver.frames["a"], CGRect(x: 10, y: 10, width: 1420, height: 792))
         XCTAssertEqual(driver.frames["a"], driver.frames["b"])
         XCTAssertEqual(driver.front, "a")
         state.layout.select("b")
@@ -113,33 +115,58 @@ final class ArrangementTests: XCTestCase {
         XCTAssertEqual(driver.frames["a"], driver.frames["b"])
     }
 
-    @MainActor func testLiveMotionIsVerifiedEvenAtAnIdenticalReleasePosition() async throws {
+    @MainActor func testWindowsLeaveAndReturnOnceHoweverLongTheDrag() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
         var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
         let id = try XCTUnwrap(state.layout.rootID)
-        func update(tracking: Bool, following: String? = nil) {
-            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10,
-                          following: following, tracking: tracking)
+        func apply() { manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10) }
+        apply()
+        let start = try XCTUnwrap(manager.plans[main.id]).targets
+        // An unmanaged window has no original frame to return to.
+        manager.sendAway(start.merging(["c": initial["c"]!]) { a, _ in a }, from: main, displays: [main])
+        XCTAssertEqual(manager.away, start)
+        XCTAssertEqual(driver.frames["c"], initial["c"])
+        let waiting = driver.frames
+        XCTAssertNotEqual(waiting["a"], start["a"])
+        for x in 1...50 {
+            state.editGroup(id) { $0.place(CGRect(x: 50 + x, y: 120, width: 860, height: 560),
+                                          in: main.usable.insetBy(dx: 10, dy: 10)) }
+            manager.preview(state, on: main, visible: ["a", "b"], gap: 10)
         }
-        update(tracking: false)
-        state.editGroup(id) { $0.place(CGRect(x: 50, y: 120, width: 860, height: 560),
-                                      in: main.usable.insetBy(dx: 10, dy: 10)) }
-        update(tracking: true)
-        XCTAssertEqual(driver.live, manager.plans[main.id]?.targets)
-        XCTAssertEqual(driver.writes, 2)
-        update(tracking: false)
-        XCTAssertEqual(driver.settled, 1)
-        XCTAssertTrue(driver.live.isEmpty)
-        XCTAssertEqual(driver.frames["a"], manager.plans[main.id]?.targets["a"])
-        XCTAssertEqual(driver.frames["b"], manager.plans[main.id]?.targets["b"])
-        state.editGroup(id) { $0.frame = nil }
-        update(tracking: true, following: "a")
-        XCTAssertEqual(Set(driver.live.keys), ["b"])
+        XCTAssertEqual(driver.frames, waiting)
+        XCTAssertEqual(driver.sent.count, 1)
+        // The last preview already is the plan for the release position.
+        apply()
+        let end = try XCTUnwrap(manager.plans[main.id]).targets
+        XCTAssertEqual(driver.sent, [waiting.filter { start[$0.key] != nil }, end])
+        XCTAssertEqual(driver.frames["a"], end["a"])
+        XCTAssertEqual(driver.frames["b"], end["b"])
+        XCTAssertTrue(manager.away.isEmpty)
+        manager.sendAway(end, from: main, displays: [main])
         manager.restoreAll(displays: [main])
-        XCTAssertEqual(driver.settled, 2)
-        XCTAssertTrue(driver.live.isEmpty)
+        XCTAssertTrue(manager.away.isEmpty)
         XCTAssertEqual(driver.frames, initial)
+    }
+
+    @MainActor func testBusyAppIsBroughtBackWhenItAnswersAgain() async throws {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        let state = ViewState(layout: Preset.columns.make(["a", "b"]))
+        func apply() -> Set<String> {
+            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10)
+        }
+        XCTAssertTrue(apply().isEmpty)
+        let targets = try XCTUnwrap(manager.plans[main.id]).targets
+        manager.sendAway(targets, from: main, displays: [main])
+        driver.refuse = ["b"]
+        XCTAssertEqual(apply(), ["b"])
+        XCTAssertEqual(manager.away, targets.filter { $0.key == "b" })
+        XCTAssertEqual(driver.frames["a"], targets["a"])
+        driver.refuse = []
+        XCTAssertTrue(apply().isEmpty)
+        XCTAssertTrue(manager.away.isEmpty)
+        XCTAssertEqual(driver.frames["b"], targets["b"])
     }
 
     @MainActor func testTabReactivatedAfterChangingHeightGetsNewFrame() async throws {
@@ -153,8 +180,8 @@ final class ArrangementTests: XCTestCase {
         state.editGroup(node) { $0.place(outer, in: display.usable.insetBy(dx: 10, dy: 10)) }
         func apply() { manager.apply(state, on: display, displays: [display], visible: ["a","b"], gap: 10) }
         apply()
-        let expected = CGRect(x: 2077, y: 16, width: 1747, height: 2096)
-        let actual = CGRect(x: 2077, y: 16, width: 1747, height: 2112)
+        let expected = CGRect(x: 2071, y: 10, width: 1759, height: 2102)
+        let actual = CGRect(x: 2071, y: 10, width: 1759, height: 2118)
         XCTAssertEqual(driver.frames["a"], expected)
         driver.frames["b"] = actual
         state.layout.select("b")

@@ -65,13 +65,12 @@ extension MeldStore {
         } else {
             width = group.panes.keys.compactMap { minimumSizes[$0]?.width }.max() ?? 0
         }
-        return CGSize(width: max(300, width + 2 * GroupFrame.rim),
-                      height: max(170, height + GroupFrame.header + GroupFrame.rim))
+        return CGSize(width: max(300, width), height: max(170, height + GroupFrame.header))
     }
 
     func splitRatio(for group: GroupFrame, width: CGFloat, desired: CGFloat) -> CGFloat {
         guard let pair = group.pair else { return 0.5 }
-        let length = max(1, width - 2 * GroupFrame.rim - GroupFrame.gutter)
+        let length = max(1, width - GroupFrame.gutter)
         let left = max(125, minimumSizes[pair[0]]?.width ?? 0) / length
         let right = max(125, group.panes.keys.filter { $0 != pair[0] }.compactMap { minimumSizes[$0]?.width }.max() ?? 0) / length
         return min(max(desired, left, 0.15), max(0.15, min(0.85, 1 - right)))
@@ -131,6 +130,19 @@ extension MeldStore {
         apply(screen, force: finished, redraw: finished, following: finished ? nil : following,
               preview: finished ? nil : next)
         if finished { persist() }
+    }
+
+    /// Ends a drag wherever it got to when its last event never arrived.
+    func finishDrag(on display: Display) {
+        guard resizing else { return }
+        selected = display.id
+        if let last = groupDrag?.last {
+            track(true) { view, _ in view = last }
+        } else {
+            resizing = false
+            apply(display, force: true)
+            persist()
+        }
     }
 
     func changeFrame(_ id: UUID, to proposed: CGRect, finished: Bool, following: String? = nil) {

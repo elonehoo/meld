@@ -4,8 +4,9 @@ import MeldCore
 @MainActor protocol WindowDriver: AnyObject {
     func currentFrame(_ id: String) -> CGRect?
     func setFrame(_ frame: CGRect, for id: String) -> CGRect?
-    func setLiveFrame(_ frame: CGRect, from previous: CGRect, for id: String)
-    func finishLiveFrames()
+    /// Moves several windows at the same time without waiting for them.
+    func send(_ frames: [String: CGRect], from current: [String: CGRect])
+    func waitForArrivals()
     func raise(_ id: String, activate: Bool)
 }
 
@@ -26,7 +27,7 @@ struct Plan: Equatable {
         let adjusted = projected.tiles.map { tile -> LayoutTile in
             guard !bottomLimits.isEmpty, state.layout.windows(in: tile.id).count > 1,
                   let floor = tile.windows.compactMap({ bottomLimits[$0] }).max() else { return tile }
-            let inset = floor - GroupFrame.rim - tile.frame.minY
+            let inset = floor - tile.frame.minY
             guard inset > 0, tile.frame.height - inset >= 170 else { return tile }
             let outer = tile.frame.divided(atDistance: inset, from: .minYEdge).remainder
             frames[tile.id] = outer
@@ -56,7 +57,10 @@ final class Arrangement {
     private var failed = Set<String>()
     private var unresolved: [String: CGRect] = [:]
     private var bottomLimits: [String: (display: Display, y: CGFloat)] = [:]
-    private var liveWindows = Set<String>()
+    /// Windows waiting out of sight while the stage shows a picture of them,
+    /// with the frame each one left. An entry stays until the window has been
+    /// seen in its new place, so an app that hangs can't lose its window.
+    private(set) var away: [String: CGRect] = [:]
     private(set) var plans: [String: Plan] = [:]
 
     init(_ driver: WindowDriver) { self.driver = driver }
@@ -71,6 +75,7 @@ final class Arrangement {
         failed.remove(id)
         unresolved[id] = nil
         bottomLimits[id] = nil
+        away[id] = nil
     }
 
     func restore(_ id: String, displays: [Display], keep: Bool = false) {
@@ -82,14 +87,27 @@ final class Arrangement {
             frame.size.height = min(bounds.height, frame.height)
             frame.origin = CGPoint(x: bounds.midX - frame.width/2, y: bounds.midY - frame.height/2)
         }
-        _ = driver.setFrame(frame, for: id)
+        if driver.setFrame(frame, for: id) != nil { away[id] = nil }
     }
 
     func restoreAll(displays: [Display]) {
-        driver.finishLiveFrames()
-        liveWindows.removeAll()
+        // Meld may be quitting. Leave the request with an app that is busy.
+        bringBack(originals)
         for id in Array(originals.keys) { restore(id, displays: displays) }
         plans.removeAll()
+    }
+
+    func sendAway(_ frames: [String: CGRect], from display: Display, displays: [Display]) {
+        let leaving = frames.filter { originals[$0.key] != nil && away[$0.key] == nil }
+        away.merge(leaving) { old, _ in old }
+        driver.send(leaving.mapValues { displays.parking(for: $0, from: display) }, from: leaving)
+    }
+
+    /// Everyone returns at once, so a slow app doesn't hold up the others.
+    private func bringBack(_ targets: [String: CGRect]) {
+        guard !away.isEmpty else { return }
+        driver.send(away.merging(targets) { _, new in new }.filter { away[$0.key] != nil }, from: [:])
+        driver.waitForArrivals()
     }
 
     /// Some windows are pushed up to leave space at the bottom of a display.
@@ -142,17 +160,23 @@ final class Arrangement {
         return blocked
     }
 
+    private func plan(_ state: ViewState, on display: Display, visible: Set<String>, gap: CGFloat) -> Plan {
+        Plan(state: state, bounds: display.usable, visible: visible, gap: gap,
+             bottomLimits: bottomLimits.compactMapValues { $0.display == display ? $0.y : nil })
+    }
+
+    /// Only the stage moves during a drag. The apps are given one final frame.
+    func preview(_ state: ViewState, on display: Display, visible: Set<String>, gap: CGFloat) {
+        plans[display.id] = plan(state, on: display, visible: visible, gap: gap)
+    }
+
     @discardableResult
     func apply(_ state: ViewState, on display: Display, displays: [Display], visible: Set<String>,
-               gap: CGFloat, activate: String? = nil, force: Bool = false,
-               following: String? = nil, tracking: Bool = false) -> Set<String> {
-        let settling = tracking ? Set<String>() : liveWindows
-        if !settling.isEmpty {
-            driver.finishLiveFrames()
-            liveWindows.removeAll(keepingCapacity: true)
-        }
-        let plan = Plan(state: state, bounds: display.usable, visible: visible, gap: gap,
-                        bottomLimits: bottomLimits.compactMapValues { $0.display == display ? $0.y : nil })
+               gap: CGFloat, activate: String? = nil, force: Bool = false) -> Set<String> {
+        let plan = plan(state, on: display, visible: visible, gap: gap)
+        let returning = away
+        bringBack(plan.targets)
+        for id in returning.keys where plan.targets[id] == nil && driver.currentFrame(id) != nil { away[id] = nil }
         let old = plans[display.id]
         let members = Set(state.ids)
         for id in owners.keys.filter({ owners[$0] == display.id && !members.contains($0) }) {
@@ -166,23 +190,17 @@ final class Arrangement {
         let newlyActive = Set(plan.active).subtracting(old?.active ?? [])
         for (id, frame) in plan.targets {
             owners[id] = display.id
-            guard id != following else { continue }
-            if !force, old?.targets[id] == frame, !failed.contains(id), !settling.contains(id) {
+            if !force, old?.targets[id] == frame, !failed.contains(id), returning[id] == nil {
                 guard newlyActive.contains(id) || activate == id, driver.currentFrame(id) != frame else { continue }
             }
             unresolved[id] = nil
-            if tracking, let previous = old?.targets[id], originals[id] != nil {
-                guard previous != frame else { continue }
-                liveWindows.insert(id)
-                driver.setLiveFrame(frame, from: previous, for: id)
-                continue
-            }
             if originals[id] == nil {
                 guard let before = driver.currentFrame(id) else { issues.insert(id); failed.insert(id); continue }
                 remember(id, frame: before)
             }
             let actual = driver.setFrame(frame, for: id)
             if let actual {
+                away[id] = nil
                 if abs(frame.width - actual.width) > 6 || abs(frame.height - actual.height) > 6 ||
                     abs(frame.minX - actual.minX) > 6 || abs(frame.minY - actual.minY) > 6 ||
                     actual.maxY > frame.maxY + 1 { issues.insert(id) }
@@ -190,7 +208,7 @@ final class Arrangement {
             if issues.contains(id) { failed.insert(id) } else { failed.remove(id) }
         }
         // Re-raise all selected tabs after changing the zoom level or tab set.
-        if !tracking && (force || old?.active != plan.active || old?.targets != plan.targets) {
+        if force || old?.active != plan.active || old?.targets != plan.targets {
             for id in plan.active where id != activate { driver.raise(id, activate: false) }
         }
         if let activate, plan.active.contains(activate) { driver.raise(activate, activate: true) }

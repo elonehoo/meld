@@ -260,7 +260,7 @@ final class MeldStore {
                 }
             }
             if loaded, !screenChange, !visibleChanged, let id, activeGroup != nil,
-               !obstructed.contains(id),
+               !obstructed.contains(id), arrangement.away[id] == nil,
                plan?.active.contains(id) == true, let target = plan?.targets[id],
                let actual = visible.first(where: { $0.id == id })?.frame,
                let old = previous.first(where: { $0.id == id })?.frame,
@@ -271,7 +271,10 @@ final class MeldStore {
                 selected = key
                 trackNativeResize(id: id, original: target, actual: actual, finished: true)
                 changed = true
-            } else if visibleChanged || screenChange || !loaded || before != desk.space.state {
+            } else if visibleChanged || screenChange || !loaded || before != desk.space.state ||
+                        plan?.targets.keys.contains(where: { arrangement.away[$0] != nil }) == true {
+                // The last case is an app that was too busy to bring its
+                // window back at the end of a drag.
                 changed = true
                 apply(display, redraw: false)
             } else if focusChanged, let id, let pair = activeGroup?.pair, pair.contains(id) {
@@ -295,13 +298,15 @@ final class MeldStore {
         guard authorized else { return }
         let state = preview ?? desktops[display.id]?.space.state ?? ViewState()
         let availableIDs = Set(available(on: display).map(\.id))
-        var issues = arrangement.apply(state, on: display, displays: displays, visible: availableIDs,
-                                       gap: options.gap, activate: activate, force: force,
-                                       following: following, tracking: resizing)
-        if resizing {
-            overlays.follow(on: display)
-            return
+        let staged = overlays.stage?.lifted == true && overlays.stage?.display == display
+        if resizing || staged, let base = groupDrag?.plan ?? arrangement.plans[display.id] {
+            arrangement.preview(state, on: display, visible: availableIDs, gap: options.gap)
+            overlays.follow(on: display, from: base, following: following)
+            if resizing { return }
+            overlays.stage?.settle()
         }
+        var issues = arrangement.apply(state, on: display, displays: displays, visible: availableIDs,
+                                       gap: options.gap, activate: activate, force: force)
         if !issues.isEmpty, let plan = arrangement.plans[display.id],
            accommodate(issues, plan: plan, on: display), let revised = desktops[display.id]?.space.state {
             issues = arrangement.apply(revised, on: display, displays: displays, visible: availableIDs,

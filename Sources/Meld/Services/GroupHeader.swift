@@ -11,8 +11,10 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     var fit: (() -> Void)?
     var add: (() -> Void)?
     var move: ((CGPoint, Bool) -> Void)?
+    /// The handle is held, which may become a drag, or was let go without one.
+    var hold: ((Bool) -> Void)?
 
-    private enum Part: Equatable {
+    fileprivate enum Part: Hashable {
         case grip, tab(String), plus, split, zoom, more
     }
 
@@ -21,7 +23,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     private var active = ""
     private var pair: [String] = []
     private var enlarged = false
-    private var cells: [(part: Part, rect: CGRect)] = []
+    fileprivate var cells: [(part: Part, rect: CGRect)] = []
     private var hover: Part?
     private var pressed: Part?
     private var origin = CGPoint.zero
@@ -40,6 +42,12 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
 
     required init?(coder: NSCoder) { fatalError("GroupHeader is created programmatically") }
 
+    fileprivate convenience init(copying other: GroupHeader) {
+        self.init(frame: other.frame)
+        (items, icons, active, pair, enlarged) = (other.items, other.icons, other.active, other.pair, other.enlarged)
+        (hover, pressed) = (other.hover, other.pressed)
+    }
+
     func update(items: [ManagedWindow], active: String, pair: [String]?, enlarged: Bool) {
         let pair = pair ?? []
         guard self.active != active || self.pair != pair || self.enlarged != enlarged ||
@@ -50,13 +58,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         self.enlarged = enlarged
         let bundles = Set(items.map(\.bundleID))
         icons = icons.filter { bundles.contains($0.key) }
-        for item in items where icons[item.bundleID] == nil {
-            let image = NSRunningApplication(processIdentifier: item.pid)?.icon ??
-                NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleID).map {
-                    NSWorkspace.shared.icon(forFile: $0.path)
-                }
-            icons[item.bundleID] = image
-        }
+        for item in items where icons[item.bundleID] == nil { icons[item.bundleID] = item.icon }
         needsLayout = true
         needsDisplay = true
     }
@@ -66,8 +68,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         didSet { if oldValue != needsBackdrop { needsDisplay = true } }
     }
 
-    override func layout() {
-        super.layout()
+    fileprivate func arrange() {
         cells.removeAll(keepingCapacity: true)
         let controls: [Part] = [.plus, .split, .zoom, .more]
         let start = bar.width - CGFloat(controls.count) * 27 - 8
@@ -85,6 +86,11 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         for (i, control) in controls.enumerated() {
             cells.append((control, CGRect(x: start + CGFloat(i) * 27, y: bar.midY - 12, width: 26, height: 24)))
         }
+    }
+
+    override func layout() {
+        super.layout()
+        arrange()
         removeAllToolTips()
         for rect in dragAreas { addToolTip(rect, owner: self, userData: nil) }
         for cell in cells { addToolTip(cell.rect, owner: self, userData: nil) }
@@ -141,50 +147,64 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Keep the entire strip hit-testable, including the whitespace used
-        // to drag. Cover app content only if it refuses to leave the strip.
-        NSColor.windowBackgroundColor.withAlphaComponent(needsBackdrop ? 1 : 0.025).setFill()
-        bounds.fill()
-        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        NSColor.secondaryLabelColor.withAlphaComponent(hover == .grip ? 0.8 : 0.48).setFill()
-        for x: CGFloat in [11, 15] {
-            for y: CGFloat in [-4, 0, 4] {
-                NSBezierPath(ovalIn: CGRect(x: x, y: bar.midY + y - 1, width: 2, height: 2)).fill()
-            }
+        // An app casts its shadow on the strip and has a line around it. Cover
+        // both, so that the two look like one window, and the app as well if
+        // it refuses to leave the strip.
+        let tone = NSColor(cgColor: StripTone.color(for: effectiveAppearance)) ?? .windowBackgroundColor
+        tone.setFill()
+        if needsBackdrop {
+            bounds.fill()
+        } else {
+            CGRect(x: 0, y: 0, width: bounds.width, height: min(StripTone.shaded, bounds.height)).fill()
+            // Keep the rest hit-testable, including the space used to drag.
+            tone.withAlphaComponent(0.025).setFill()
+            CGRect(x: 0, y: StripTone.shaded, width: bounds.width, height: max(0, bounds.height - StripTone.shaded)).fill()
         }
-        for cell in cells {
-            let part = cell.part, rect = cell.rect
-            let shape = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
-            let selected = part == .tab(active) || (part == .split && !pair.isEmpty)
-            if selected {
-                NSColor.white.withAlphaComponent(dark ? 0.16 : 0.8).setFill()
-                shape.fill()
-                NSColor.labelColor.withAlphaComponent(0.09).setStroke()
-                shape.lineWidth = 0.6
-                shape.stroke()
-            }
-            if pressed == part || hover == part {
-                NSColor.labelColor.withAlphaComponent(pressed == part ? 0.12 : 0.065).setFill()
-                shape.fill()
-            }
-            if case let .tab(id) = part, let item = items.first(where: { $0.id == id }) {
-                drawTab(item, in: rect, selected: selected)
-            } else {
-                let name: String
-                switch part {
-                case .plus: name = "plus"
-                case .split: name = pair.isEmpty ? "rectangle.split.2x1" : "rectangle.split.2x1.fill"
-                case .zoom: name = enlarged ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-                default: name = "ellipsis"
-                }
-                let tint: NSColor = selected ? .controlAccentColor : .labelColor.withAlphaComponent(0.82)
-                let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-                    .applying(.init(paletteColors: [tint]))
-                if let icon = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-                    icon.draw(at: CGPoint(x: rect.midX - icon.size.width / 2, y: rect.midY - icon.size.height / 2),
-                              from: .zero, operation: .sourceOver, fraction: 1)
+        draw(.grip, in: CGRect(x: 0, y: bar.midY - 12, width: 26, height: 24))
+        for cell in cells { draw(cell.part, in: cell.rect) }
+    }
+
+    fileprivate func draw(_ part: Part, in rect: CGRect) {
+        if part == .grip {
+            NSColor.secondaryLabelColor.withAlphaComponent(hover == .grip ? 0.8 : 0.48).setFill()
+            for x: CGFloat in [11, 15] {
+                for y: CGFloat in [-4, 0, 4] {
+                    NSBezierPath(ovalIn: CGRect(x: rect.minX + x, y: rect.midY + y - 1, width: 2, height: 2)).fill()
                 }
             }
+            return
+        }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let shape = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        let selected = part == .tab(active) || (part == .split && !pair.isEmpty)
+        if selected {
+            NSColor.white.withAlphaComponent(dark ? 0.16 : 0.8).setFill()
+            shape.fill()
+            NSColor.labelColor.withAlphaComponent(0.09).setStroke()
+            shape.lineWidth = 0.6
+            shape.stroke()
+        }
+        if pressed == part || hover == part {
+            NSColor.labelColor.withAlphaComponent(pressed == part ? 0.12 : 0.065).setFill()
+            shape.fill()
+        }
+        if case let .tab(id) = part, let item = items.first(where: { $0.id == id }) {
+            drawTab(item, in: rect, selected: selected)
+            return
+        }
+        let name: String
+        switch part {
+        case .plus: name = "plus"
+        case .split: name = pair.isEmpty ? "rectangle.split.2x1" : "rectangle.split.2x1.fill"
+        case .zoom: name = enlarged ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        default: name = "ellipsis"
+        }
+        let tint: NSColor = selected ? .controlAccentColor : .labelColor.withAlphaComponent(0.82)
+        let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+            .applying(.init(paletteColors: [tint]))
+        if let icon = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+            icon.draw(at: CGPoint(x: rect.midX - icon.size.width / 2, y: rect.midY - icon.size.height / 2),
+                      from: .zero, operation: .sourceOver, fraction: 1)
         }
     }
 
@@ -240,6 +260,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         dragging = false
         tearing = false
         needsDisplay = true
+        if pressed == .grip { hold?(true) }
     }
 
     private var delta: CGPoint {
@@ -270,6 +291,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         guard let part = pressed else { return }
         pressed = nil
         needsDisplay = true
+        defer { if part == .grip { hold?(false) } }
         let point = convert(event.locationInWindow, from: nil)
         if dragging {
             NSCursor.arrow.set()
@@ -341,6 +363,82 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     @objc private func splitWindows() { toggleSplit?() }
     @objc private func zoomWindows() { zoom?() }
     @objc private func fitWindows() { fit?() }
+}
+
+/// A copy of the strip for the drag stage, with its current highlight. Drawing
+/// it takes several milliseconds, and AppKit would draw a view again for each
+/// new position. These are pictures of the parts which only ever move.
+@MainActor
+final class StillHeader: NSView {
+    private let source: GroupHeader
+    private let cover = CALayer()
+    private var parts: [GroupHeader.Part: CALayer] = [:]
+
+    init(copying header: GroupHeader) {
+        source = GroupHeader(copying: header)
+        super.init(frame: header.frame)
+        wantsLayer = true
+        layer?.addSublayer(cover)
+    }
+
+    required init?(coder: NSCoder) { fatalError("StillHeader is created programmatically") }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        redraw()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        redraw()
+    }
+
+    private func redraw() {
+        for part in parts.values { part.contents = nil }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        source.setFrameSize(bounds.size)
+        source.arrange()
+        let cells = [(part: GroupHeader.Part.grip, rect: CGRect(x: 0, y: bounds.midY - 12, width: 26, height: 24))] + source.cells
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cover.backgroundColor = StripTone.color(for: effectiveAppearance)
+        cover.frame = CGRect(x: 0, y: 0, width: bounds.width, height: StripTone.shaded)
+        for (part, layer) in parts where !cells.contains(where: { $0.part == part }) {
+            layer.removeFromSuperlayer()
+            parts[part] = nil
+        }
+        for (part, rect) in cells {
+            let picture = parts[part] ?? CALayer()
+            if parts[part] == nil {
+                parts[part] = picture
+                layer?.addSublayer(picture)
+            }
+            // Leave room for the outline around the selected tab.
+            let frame = rect.insetBy(dx: -1, dy: -1)
+            if picture.contents == nil || picture.bounds.size != frame.size { picture.contents = image(of: part, size: frame.size) }
+            picture.frame = frame
+        }
+        CATransaction.commit()
+    }
+
+    private func image(of part: GroupHeader.Part, size: CGSize) -> CGImage? {
+        let scale = window?.backingScaleFactor ?? 2
+        guard let context = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            source.draw(part, in: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()
+    }
 }
 
 @MainActor

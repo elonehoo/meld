@@ -85,6 +85,61 @@ final class GroupTests: XCTestCase {
         XCTAssertNil(state.groups)
     }
 
+    func testAppsAreAsWideAsTheContainerAndEndWithIt() throws {
+        var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        let id = try XCTUnwrap(state.layout.rootID)
+        for split in [false, true] {
+            state.editGroup(id) {
+                $0.place(frame, in: area)
+                if split { $0.pair = ["a", "b"]; $0.split = 0.4 }
+            }
+            let group = try XCTUnwrap(Plan(state: state, bounds: area, visible: ["a", "b"], gap: 0).groups[id])
+            let apps = group.panes.values.reduce(CGRect.null) { $0.union($1) }
+            XCTAssertEqual(apps.union(group.strip), group.outer)
+            XCTAssertEqual(apps.width, group.outer.width)
+            XCTAssertEqual(apps.minY, group.outer.minY)
+            XCTAssertEqual(apps.maxY, group.strip.minY)
+        }
+    }
+
+    func testGripsCoverTheEdgesAndTheDividerAndLittleOfTheApps() throws {
+        for split in [false, true] {
+            var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+            let id = try XCTUnwrap(state.layout.rootID)
+            state.editGroup(id) {
+                $0.place(frame, in: area)
+                if split { $0.pair = ["a", "b"]; $0.split = 0.4 }
+            }
+            let group = try XCTUnwrap(Plan(state: state, bounds: area, visible: ["a", "b"], gap: 0).groups[id])
+            XCTAssertEqual(group.divider != nil, split)
+            let whole = group.outer.insetBy(dx: -GroupFrame.reach, dy: -GroupFrame.reach)
+            let free = group.outer.insetBy(dx: GroupFrame.hold, dy: GroupFrame.hold)
+            var missed = [CGPoint](), blocked = [CGPoint](), unmarked = [CGPoint]()
+            for x in stride(from: whole.minX + 0.5, to: whole.maxX, by: 3) {
+                for y in stride(from: whole.minY + 0.5, to: whole.maxY, by: 3) {
+                    let point = CGPoint(x: x, y: y)
+                    let covered = group.grips.contains { $0.contains(point) }
+                    let divider = group.divider?.contains(point) == true
+                    // A corner reaches a little further in than an edge.
+                    let corner = min(x - group.outer.minX, group.outer.maxX - x) < GroupFrame.corner &&
+                        min(y - group.outer.minY, group.outer.maxY - y) < GroupFrame.corner
+                    if divider || !free.contains(point) {
+                        if !covered { missed.append(point) }
+                    } else if covered && !corner {
+                        blocked.append(point)
+                    }
+                    // What takes the pointer must also know what to do with it.
+                    if covered && !divider && !Rim.allCases.contains(where: { $0.area(in: group.outer).contains(point) }) {
+                        unmarked.append(point)
+                    }
+                }
+            }
+            XCTAssertEqual(missed, [])
+            XCTAssertEqual(blocked, [])
+            XCTAssertEqual(unmarked, [])
+        }
+    }
+
     func testRimsKeepTheOppositeEdgeFixed() {
         let minimum = CGSize(width: 300, height: 180)
         for edge in Rim.allCases {

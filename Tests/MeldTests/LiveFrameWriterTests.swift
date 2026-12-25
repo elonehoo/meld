@@ -29,18 +29,15 @@ final class LiveFrameWriterTests: XCTestCase {
         CGRect(x: x, y: 100, width: 540, height: 380)
     }
 
-    func testLiveWriteOrderKeepsIntermediateFramesOnScreen() {
-        let small = CGRect(x: 250, y: 770, width: 480, height: 220)
-        let large = CGRect(x: 100, y: 100, width: 900, height: 890)
-        XCTAssertEqual(FrameWrite.steps(from: small, to: large), [.move(large.origin), .resize(large.size)])
-        XCTAssertEqual(FrameWrite.steps(from: large, to: small), [.resize(small.size), .move(small.origin)])
-        let narrow = CGRect(x: 600, y: 125, width: 360, height: 865)
-        XCTAssertEqual(FrameWrite.steps(from: small, to: narrow),
-                       [.resize(CGSize(width: 360, height: 220)), .move(narrow.origin), .resize(narrow.size)])
-        XCTAssertEqual(FrameWrite.steps(from: small, to: small), [])
+    func testReturningWindowMovesBeforeItsSizeIsLimitedByTheScreenEdge() {
+        let waiting = CGRect(x: 1919, y: 1079, width: 900, height: 600)
+        let home = CGRect(x: 100, y: 60, width: 1200, height: 940)
+        XCTAssertEqual(FrameWrite.steps(from: waiting, to: home), [.move(home.origin), .resize(home.size)])
+        XCTAssertEqual(FrameWrite.steps(from: nil, to: home), [.move(home.origin), .resize(home.size)])
         XCTAssertEqual(FrameWrite.steps(from: rect(2), to: rect(3)), [.move(rect(3).origin)])
-        XCTAssertEqual(FrameWrite.steps(from: small, to: CGRect(origin: small.origin, size: large.size)),
-                       [.resize(large.size)])
+        XCTAssertEqual(FrameWrite.steps(from: waiting, to: CGRect(origin: waiting.origin, size: home.size)),
+                       [.resize(home.size)])
+        XCTAssertEqual(FrameWrite.steps(from: home, to: home), [])
     }
 
     func testSlowAppSkipsOutdatedPositions() {
@@ -57,17 +54,30 @@ final class LiveFrameWriterTests: XCTestCase {
         XCTAssertEqual(app.received.count, 2)
     }
 
-    func testReleaseCancelsPendingPositionsAndRejectsLaterInput() {
+    func testWindowStillOnItsWayOutGoesStraightToTheLastDestination() {
         let app = SlowApp()
         let writer = LiveFrameWriter(initial: rect(0)) { _, target in app.accept(target) }
         writer.submit(rect(1))
         XCTAssertEqual(app.started.wait(timeout: .now() + 2), .success)
         writer.submit(rect(2))
-        writer.cancel()
         writer.submit(rect(3))
         app.resume.signal()
         writer.waitForCompletion()
-        XCTAssertEqual(app.received, [rect(1)])
+        XCTAssertEqual(app.received, [rect(1), rect(3)])
+    }
+
+    func testUnansweredWriteIsTriedAgain() {
+        let app = SlowApp()
+        app.resume.signal()
+        let writer = LiveFrameWriter(initial: rect(0)) { previous, target in
+            _ = app.accept(target)
+            return previous == nil
+        }
+        for _ in 0..<3 {
+            writer.submit(rect(1))
+            writer.waitForCompletion()
+        }
+        XCTAssertEqual(app.received, [rect(1), rect(1)])
     }
 
     func testDifferentWindowsUpdateIndependently() {

@@ -86,7 +86,8 @@ final class WindowAccess {
     private var records: [String: WindowRecord] = [:]
     private var refreshing = false
     private var revision = 0
-    private var liveWriters: [String: LiveFrameWriter] = [:]
+    private var writers: [String: LiveFrameWriter] = [:]
+    private var queues: [pid_t: DispatchQueue] = [:]
 
     static var trusted: Bool { AXIsProcessTrusted() }
 
@@ -201,41 +202,34 @@ final class WindowAccess {
         return record.number
     }
 
-    // The initial placement has already verified window identity and size.
-    // During a drag there is no synchronous AX round trip on the UI thread.
-    // Compare top-left AX frames so resizing from the bottom right is a
-    // single size write, even though the AppKit origin also moves.
-    func setLiveFrame(_ frame: CGRect, from previous: CGRect, for id: String) {
-        guard WindowGeometry.valid(frame), let row = records[id],
-              row.window.onScreen, !row.window.minimized else { return }
+    /// Each app has its own queue, so a busy one only delays itself and never
+    /// the pointer. A request that times out stays in the app's queue and
+    /// still takes effect, in order, when the app responds again.
+    func send(_ frames: [String: CGRect], from current: [String: CGRect]) {
         revision &+= 1
         let height = primaryHeight
-        if liveWriters[id] == nil {
-            let initial = WindowGeometry.flip(previous, primaryHeight: height)
-            liveWriters[id] = LiveFrameWriter(initial: initial) { before, target in
-                for step in FrameWrite.steps(from: before, to: target) {
-                    let value: AXValue?
-                    let key: CFString
-                    switch step {
-                    case .resize(var size):
-                        value = AXValueCreate(.cgSize, &size)
-                        key = kAXSizeAttribute as CFString
-                    case .move(var origin):
-                        value = AXValueCreate(.cgPoint, &origin)
-                        key = kAXPositionAttribute as CFString
-                    }
-                    guard let value, AXUIElementSetAttributeValue(row.element, key, value) == .success else { return false }
+        for (id, frame) in frames {
+            guard WindowGeometry.valid(frame), let row = records[id],
+                  row.window.onScreen, !row.window.minimized else { continue }
+            let pid = row.window.pid
+            let queue = queues[pid] ?? LiveFrameWriter.makeQueue()
+            queues[pid] = queue
+            let writer = writers[id] ?? LiveFrameWriter(initial: current[id].map {
+                WindowGeometry.flip($0, primaryHeight: height)
+            }, on: queue) { before, target in
+                AXReader.withoutAnimation(pid) {
+                    FrameWrite.steps(from: before, to: target).reduce(true) { AXReader.write($1, to: row.element) && $0 }
                 }
-                return true
             }
+            writers[id] = writer
+            writer.submit(WindowGeometry.flip(frame, primaryHeight: height))
         }
-        liveWriters[id]?.submit(WindowGeometry.flip(frame, primaryHeight: height))
     }
 
-    func finishLiveFrames() {
-        for writer in liveWriters.values { writer.cancel() }
-        for writer in liveWriters.values { writer.waitForCompletion() }
-        liveWriters.removeAll(keepingCapacity: true)
+    func waitForArrivals() {
+        for writer in writers.values { writer.waitForCompletion() }
+        writers.removeAll(keepingCapacity: true)
+        queues.removeAll(keepingCapacity: true)
     }
 
     @discardableResult
@@ -251,23 +245,25 @@ final class WindowAccess {
         var position = target.origin
         guard let sizeValue = AXValueCreate(.cgSize, &size),
               let positionValue = AXValueCreate(.cgPoint, &position) else { return nil }
-        let resized = old.size != size &&
-            AXUIElementSetAttributeValue(row.element, kAXSizeAttribute as CFString, sizeValue) == .success
-        // A resize can move the origin. Moving between displays may in turn
-        // remove a size constraint imposed by the old screen.
-        let positioned = AXUIElementSetAttributeValue(row.element, kAXPositionAttribute as CFString, positionValue)
-        guard resized || positioned == .success else { return nil }
-        guard let actual = AXReader.frame(row.element) else { return nil }
-        if actual != target {
-            // A window can keep its former height even when its origin didn't
-            // change. A successful size change can also leave the origin stale.
-            if actual.size != size {
-                AXUIElementSetAttributeValue(row.element, kAXSizeAttribute as CFString, sizeValue)
+        return AXReader.withoutAnimation(row.window.pid) {
+            let resized = old.size != size &&
+                AXUIElementSetAttributeValue(row.element, kAXSizeAttribute as CFString, sizeValue) == .success
+            // A resize can move the origin. Moving between displays may in turn
+            // remove a size constraint imposed by the old screen.
+            let positioned = AXUIElementSetAttributeValue(row.element, kAXPositionAttribute as CFString, positionValue)
+            guard resized || positioned == .success else { return nil }
+            guard let actual = AXReader.frame(row.element) else { return nil }
+            if actual != target {
+                // A window can keep its former height even when its origin didn't
+                // change. A successful size change can also leave the origin stale.
+                if actual.size != size {
+                    AXUIElementSetAttributeValue(row.element, kAXSizeAttribute as CFString, sizeValue)
+                }
+                AXUIElementSetAttributeValue(row.element, kAXPositionAttribute as CFString, positionValue)
+                return currentFrame(id)
             }
-            AXUIElementSetAttributeValue(row.element, kAXPositionAttribute as CFString, positionValue)
-            return currentFrame(id)
+            return WindowGeometry.flip(actual, primaryHeight: primaryHeight)
         }
-        return WindowGeometry.flip(actual, primaryHeight: primaryHeight)
     }
 
     func raise(_ id: String, activate: Bool) {
@@ -374,6 +370,30 @@ private enum AXReader {
     static func frame(_ element: AXUIElement) -> CGRect? {
         guard let values = read(element, attributes: frameKeys) else { return nil }
         return frame(values)
+    }
+
+    /// Some assistive tools put an app in a mode in which it animates every
+    /// frame it is given. The next request then starts from a frame halfway,
+    /// and the window ends up in the wrong size. Pause that mode meanwhile.
+    static func withoutAnimation<T>(_ pid: pid_t, _ place: () -> T) -> T {
+        let app = AXUIElementCreateApplication(pid), mode = "AXEnhancedUserInterface" as CFString
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, mode, &value) == .success, value as? Bool == true else { return place() }
+        AXUIElementSetAttributeValue(app, mode, kCFBooleanFalse)
+        defer { AXUIElementSetAttributeValue(app, mode, kCFBooleanTrue) }
+        return place()
+    }
+
+    static func write(_ step: FrameWrite, to element: AXUIElement) -> Bool {
+        let value: AXValue?
+        let key: String
+        switch step {
+        case .move(var origin): (value, key) = (AXValueCreate(.cgPoint, &origin), kAXPositionAttribute)
+        case .resize(var size): (value, key) = (AXValueCreate(.cgSize, &size), kAXSizeAttribute)
+        }
+        guard let value else { return false }
+        return AXUIElementSetAttributeValue(element, key as CFString, value) == .success
     }
 
     static func buttonFrame(_ raw: AnyObject) -> CGRect? {

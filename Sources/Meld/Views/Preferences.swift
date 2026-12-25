@@ -50,6 +50,13 @@ struct PreferencesPage: View {
                         .disabled(!store.authorized)
                     Text("可选，需要屏幕录制权限。只在查看布局时读取已排列窗口的静态图像，不保存或上传。")
                         .font(.callout).foregroundStyle(.secondary)
+                    Divider()
+                    Toggle("拖动窗口组时显示窗口内容", isOn: Binding(get: { store.options.pictures == true },
+                                                             set: { store.setPictures($0) }))
+                        .disabled(!store.authorized)
+                    Text("可选，需要屏幕录制权限。只在按下外框或开始拖动时读取一次静态图像，松手后清除，不保存或上传。读取时系统会短暂显示录制标记。关闭时用应用图标代替。")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 SettingsGroup(title: "拖放与手势") {
                     Toggle("拖动窗口到屏幕或其他窗口边缘时停靠", isOn: store.option(\.docking))

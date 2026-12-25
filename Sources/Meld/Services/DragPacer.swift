@@ -9,15 +9,17 @@ final class DragPacer: NSObject {
     private var link: CADisplayLink?
     private var pending: (() -> Void)?
 
+    /// The window under the pointer is transparent during a drag, which can
+    /// suspend a display link that belongs to it. Use the one of its screen.
     func request(in view: NSView, update: @escaping () -> Void) {
         if let link {
             pending = update
             link.isPaused = false
             return
         }
-        let display = view.displayLink(target: self, selector: #selector(tick))
+        let display = (view.window?.screen ?? NSScreen.main)?.displayLink(target: self, selector: #selector(tick))
         link = display
-        display.add(to: .main, forMode: .common)
+        display?.add(to: .main, forMode: .common)
         update()
     }
 

@@ -253,7 +253,7 @@ extension MeldStore {
             view.preset = nil
             view.layout.resize(node, ratio: min(0.92, max(0.08, ratio)))
         }
-        apply(screen, redraw: finished)
+        apply(screen, force: finished, redraw: finished)
         if finished { persist() }
     }
 

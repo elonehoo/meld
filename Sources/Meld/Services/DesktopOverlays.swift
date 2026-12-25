@@ -7,6 +7,7 @@ final class DesktopOverlays {
     private unowned let store: MeldStore
     private var panels: [NSPanel] = []
     private(set) var groups: [UUID: GroupPanel] = [:]
+    private(set) var stage: DragStage?
     private var highlight: NSPanel?
     private var highlightStyle = ""
     private var hud: NSPanel?
@@ -29,6 +30,8 @@ final class DesktopOverlays {
     }
 
     func hide() {
+        stage?.remove()
+        stage = nil
         groups.values.forEach { $0.orderOut(nil) }
         groups.removeAll()
         panels.forEach { $0.orderOut(nil) }
@@ -38,16 +41,45 @@ final class DesktopOverlays {
         hud = nil
     }
 
-    func follow(on display: Display) {
+    /// The pointer is down on a handle that changes these tiles.
+    func prepare(_ tiles: Set<UUID>, on display: Display) {
+        // The mouse-up of the last drag got lost.
+        if let stage, stage.lifted { store.finishDrag(on: stage.display) }
+        stage?.remove()
+        stage = nil
+        guard store.authorized, let plan = store.arrangement.plans[display.id] else { return }
+        stage = makeStage(on: display, from: plan)
+        stage?.prepare(tiles)
+    }
+
+    /// It was a click after all.
+    func discard() {
+        guard let stage, !stage.lifted else { return }
+        stage.remove()
+        self.stage = nil
+    }
+
+    private func makeStage(on display: Display, from plan: Plan) -> DragStage {
+        DragStage(panel: panel(display.frame, interactive: false), display: display, plan: plan, store: store)
+    }
+
+    func follow(on display: Display, from base: Plan, following: String?) {
         guard let plan = store.arrangement.plans[display.id] else { return }
-        for (id, group) in plan.groups {
-            groups[id]?.follow(group, minimum: store.minimum(for: group), live: true)
-        }
-        if store.groupDrag != nil { panels.filter(\.isVisible).forEach { $0.orderOut(nil) } }
+        if stage?.display != display { stage?.remove(); stage = nil }
+        let stage = stage ?? makeStage(on: display, from: base)
+        self.stage = stage
+        stage.follow(plan, following: following)
+    }
+
+    func conceal(_ ids: Set<UUID>) {
+        for id in ids { groups[id]?.conceal() }
+        // A divider keeps receiving the drag that started on it.
+        panels.forEach { $0.alphaValue = 0 }
     }
 
     func sync() {
         guard !store.resizing else { return }
+        defer { land() }
         panels.forEach { $0.orderOut(nil) }
         panels = []
         guard store.authorized, !store.stopped else { hide(); return }
@@ -81,12 +113,21 @@ final class DesktopOverlays {
                     store?.selected = display.id
                     store?.resize(seam.id, ratio: ratio, finished: finished)
                 }
+                let sides = Set(plan.layout.tiles.filter { seam.bounds.intersects($0.frame) }.map(\.id))
+                handle.pressed = { [weak self] in self?.prepare(sides, on: display) }
                 let p = panel(seam.frame, interactive: true)
                 p.contentView = handle
                 p.orderFrontRegardless()
                 panels.append(p)
             }
         }
+    }
+
+    /// The layout may have changed, so a stage that was only prepared is stale.
+    private func land() {
+        guard let stage else { return }
+        if stage.lifted { stage.land(on: store.arrangement.plans[stage.display.id]) } else { stage.remove() }
+        self.stage = nil
     }
 
     func preview(_ frame: CGRect, tabs: Bool, framing: Bool = false) {
@@ -134,6 +175,7 @@ final class DesktopOverlays {
 
 private final class SeamView: NSView {
     var vertical = false
+    var pressed: (() -> Void)?
     var changed: ((CGPoint, Bool) -> Void)?
     private var hovering = false { didSet { needsDisplay = true } }
     override func updateTrackingAreas() {
@@ -158,6 +200,7 @@ private final class SeamView: NSView {
         NSBezierPath(roundedRect: CGRect(x: bounds.midX-w/2, y: bounds.midY-h/2, width: w, height: h),
                      xRadius: 1.5, yRadius: 1.5).fill()
     }
+    override func mouseDown(with event: NSEvent) { pressed?() }
     override func mouseDragged(with event: NSEvent) {
         changed?(NSEvent.mouseLocation, false)
     }

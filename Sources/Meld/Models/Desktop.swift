@@ -29,6 +29,30 @@ extension Array where Element == Display {
         }
         return self.max(by: { area($0) < area($1) })
     }
+
+    /// Where a window can wait without being seen. macOS pulls a window back
+    /// unless a point of it stays on a display, and always keeps the title bar
+    /// above the bottom edge. Leave that sliver in the bottom corner where the
+    /// rest of the window covers the least of a neighbouring display.
+    func parking(for rect: CGRect, from home: Display) -> CGRect {
+        let title: CGFloat = 40
+        var best = (cost: CGFloat.infinity, rect: rect)
+        for display in [home] + filter({ $0 != home }) {
+            let frame = display.frame
+            for x in [frame.maxX - 1, frame.minX - rect.width + 1] {
+                let spot = CGRect(x: x, y: frame.minY + 1 - rect.height, width: rect.width, height: rect.height)
+                let seen = spot.offsetBy(dx: 0, dy: title)
+                let cost = reduce(CGFloat.zero) { sum, other in
+                    let part = other.frame.intersection(seen)
+                    return part.isNull ? sum : sum + part.width * part.height
+                }
+                // Another display may use a different scale. Only go there
+                // when both corners of this one are next to a neighbour.
+                if cost < best.cost { best = (cost, spot) }
+            }
+        }
+        return best.rect
+    }
 }
 
 extension ManagedWindow {
@@ -109,6 +133,8 @@ struct Options: Codable, Equatable {
     var alternate = false
     var restore = true
     var excluded = Set<String>()
+    /// Optional so preferences saved by an earlier version still load.
+    var pictures: Bool?
     var prefix: String { alternate ? "⌃⌥⌘" : "⌃⌥" }
 }
 

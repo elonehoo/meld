@@ -65,12 +65,15 @@ struct WindowDrag {
         }
         let dx = point.x - start.x, dy = point.y - start.y
         let travel = hypot(dx, dy)
-        guard !moving, travel > (canResize ? 2 : 7), let now = frame() else { return }
+        // A container has to follow before the window leaves it. Docking waits
+        // for a deliberate movement.
+        let slack: CGFloat = followsGroup ? 3 : 7
+        guard !moving, travel > (canResize ? 2 : slack), let now = frame() else { return }
         if canResize && (abs(now.width - original.width) >= 3 || abs(now.height - original.height) >= 3) {
             liveFrame = now
             return
         }
-        guard canMove, travel > 7,
+        guard canMove, travel > slack,
               abs(now.width - original.width) < 3, abs(now.height - original.height) < 3,
               hypot(now.minX - original.minX, now.minY - original.minY) > 2,
               abs(now.maxY - original.maxY - dy) < 24,
@@ -86,8 +89,38 @@ struct WindowDrag {
     }
 }
 
+/// The system keeps a dragged window or edge at the pointer. What Meld draws
+/// around it reaches the display a little later, so aim for where it will be.
+struct DragForecast {
+    /// How far ahead, in refreshes of the display.
+    static let lead = 1.0
+    private var trail: [(time: TimeInterval, frame: CGRect)] = []
+
+    /// Follows a line through the last few positions. The pointer reports at
+    /// its own pace, so the last two alone would make the container tremble.
+    mutating func aim(_ frame: CGRect, at time: TimeInterval, refresh: TimeInterval) -> CGRect {
+        if let last = trail.last, time - last.time > 0.1 { trail = [] }
+        trail = trail.suffix(3) + [(time, frame)]
+        guard trail.count > 2 else { return frame }
+        let count = Double(trail.count)
+        let middle = trail.reduce(0) { $0 + $1.time } / count
+        let spread = trail.reduce(0) { $0 + pow($1.time - middle, 2) }
+        guard spread > 0 else { return frame }
+        func predict(_ edge: (CGRect) -> CGFloat) -> CGFloat {
+            let mean = trail.reduce(0) { $0 + edge($1.frame) } / count
+            let speed = trail.reduce(0) { $0 + ($1.time - middle) * (edge($1.frame) - mean) } / spread
+            return (mean + speed * (time + refresh * Self.lead - middle)).rounded()
+        }
+        let x = predict(\.minX), y = predict(\.minY)
+        guard trail.contains(where: { $0.frame.size != frame.size }) else {
+            return CGRect(origin: CGPoint(x: x, y: y), size: frame.size)
+        }
+        return CGRect(x: x, y: y, width: predict(\.maxX) - x, height: predict(\.maxY) - y)
+    }
+}
+
 @MainActor
-final class InputMonitor {
+final class InputMonitor: NSObject {
     private struct Proposal {
         let display: Display
         let edge: DockEdge
@@ -100,12 +133,14 @@ final class InputMonitor {
     private var handler: Any?
     private var localHandler: Any?
     private var drag: WindowDrag?
-    private var poll: Timer?
+    private var link: CADisplayLink?
+    private var forecast = DragForecast()
     var tracking: Bool { drag?.moving == true || drag?.liveFrame != nil }
 
     init(store: MeldStore) {
         self.store = store
         gestures = PointerGestures(store: store)
+        super.init()
     }
 
     func start() {
@@ -131,9 +166,10 @@ final class InputMonitor {
 
     private func clear() {
         let previous = drag
-        poll?.invalidate()
-        poll = nil
+        link?.invalidate()
+        link = nil
         drag = nil
+        forecast = DragForecast()
         store.overlays.hidePreview()
         if let previous, let frame = previous.liveFrame, store.authorized, !store.stopped {
             store.trackNativeResize(id: previous.id, original: previous.original, actual: frame, finished: true)
@@ -155,39 +191,33 @@ final class InputMonitor {
                                     current: store.access.currentFrame)
             guard drag != nil else { return }
             // Native window tracking can swallow drag/up events. Sample only
-            // while a possible title-bar or edge drag is held.
-            let screen = NSScreen.screens.first { $0.frame.contains(point) }
-            let frequency = min(120, max(60, screen?.maximumFramesPerSecond ?? 60))
-            let timer = Timer(timeInterval: 1.0 / Double(frequency), repeats: true) { [weak self] timer in
-                MainActor.assumeIsolated {
-                    guard let self, self.poll === timer else { timer.invalidate(); return }
-                    self.sample(NSEvent.mouseLocation, flags: NSEvent.modifierFlags,
-                                held: NSEvent.pressedMouseButtons & 1 != 0)
-                }
-            }
-            poll = timer
-            RunLoop.main.add(timer, forMode: .common)
+            // while a possible title-bar or edge drag is held, and in step
+            // with the display, so the container follows evenly.
+            let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
+            link = screen?.displayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
         case .leftMouseUp:
             sample(point, flags: event.modifierFlags, held: false)
         default: break
         }
     }
 
+    @objc private func tick() {
+        sample(NSEvent.mouseLocation, flags: NSEvent.modifierFlags, held: NSEvent.pressedMouseButtons & 1 != 0)
+    }
+
     private func sample(_ point: CGPoint, flags: NSEvent.ModifierFlags, held: Bool) {
         guard var candidate = drag else { return }
         guard store.authorized, !store.stopped else { clear(); return }
         let id = candidate.id
-        let previousFrame = candidate.liveFrame
+        let starting = candidate.liveFrame == nil
         candidate.observe(point, frame: held ? store.access.liveFrame(id) : store.access.currentFrame(id))
         drag = candidate
         if let actual = candidate.liveFrame {
-            if previousFrame == nil, let source = store.displays.owner(of: candidate.original) {
-                store.selected = source.id
-            }
-            if !held { clear() }
-            else if previousFrame != actual {
-                store.trackNativeResize(id: id, original: candidate.original, actual: actual, finished: false)
-            }
+            if starting, let source = store.displays.owner(of: candidate.original) { store.selected = source.id }
+            guard held else { clear(); return }
+            let aim = forecast.aim(actual, at: CACurrentMediaTime(), refresh: link?.duration ?? 1 / 60)
+            store.trackNativeResize(id: id, original: candidate.original, actual: aim, finished: false)
             return
         }
         if held {
