@@ -33,22 +33,15 @@ struct PreferencesPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if !store.authorized { PermissionRow() }
-                SettingsGroup(title: "窗口") {
-                    HStack {
-                        Text("窗口间距")
-                        Spacer()
-                        Slider(value: store.option(\.gap), in: 6...30, step: 1).frame(width: 195)
-                        Text("\(Int(store.options.gap)) pt").monospacedDigit().frame(width: 48, alignment: .trailing)
-                    }
-                    Divider()
-                    Toggle("重新打开 Meld 时恢复上次布局", isOn: store.option(\.restore))
-                    Text("退出时始终将窗口放回原位。布局和已存视图只保留在本机。")
+                SettingsGroup(title: "窗口组") {
+                    Toggle("重新打开 Meld 时恢复上次的窗口组", isOn: store.option(\.restore))
+                    Text("退出时始终将窗口放回原位。窗口组记录只保留在本机。")
                         .font(.callout).foregroundStyle(.secondary)
                     Divider()
-                    Toggle("在布局面板预览窗口内容", isOn: Binding(get: { store.options.previews },
+                    Toggle("在窗口面板预览窗口内容", isOn: Binding(get: { store.options.previews },
                                                              set: { store.setPreviews($0) }))
                         .disabled(!store.authorized)
-                    Text("可选，需要屏幕录制权限。只在查看布局时读取已排列窗口的静态图像，不保存或上传。")
+                    Text("可选，需要屏幕录制权限。只在查看面板时读取已合并窗口的静态图像，不保存或上传。")
                         .font(.callout).foregroundStyle(.secondary)
                     Divider()
                     Toggle("拖动窗口组时显示窗口内容", isOn: Binding(get: { store.options.pictures == true },
@@ -59,19 +52,15 @@ struct PreferencesPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 SettingsGroup(title: "拖放与手势") {
-                    Toggle("拖动窗口到屏幕或其他窗口边缘时停靠", isOn: store.option(\.docking))
+                    Toggle("拖动窗口并悬停在另一窗口上时合并", isOn: store.option(\.dragMerge))
                     Divider()
-                    Toggle("仅在按住 ⌥ 时停靠", isOn: store.option(\.requireOption)).disabled(!store.options.docking)
+                    Toggle("仅在按住 ⌥ 时触发拖放合并", isOn: store.option(\.requireOption)).disabled(!store.options.dragMerge)
                     Divider()
-                    Toggle("按住 ⌥ 并在触控板上捏合以缩放布局", isOn: store.option(\.gestures))
-                    Divider()
-                    Toggle("双击已停靠窗口的标题栏聚焦", isOn: store.option(\.doubleClick))
-                    Divider()
-                    Toggle("按住 ⌘ ⇧ 拖动，框选并放大多个窗口", isOn: store.option(\.frameDrag))
+                    Toggle("按住 ⌥ 并在触控板上捏合以缩放窗口组", isOn: store.option(\.gestures))
                 }
                 SettingsGroup(title: "排除的应用") {
                     HStack {
-                        Text("Meld 不会排列以下应用的窗口。").foregroundStyle(.secondary)
+                        Text("Meld 不会合并以下应用的窗口。").foregroundStyle(.secondary)
                         Spacer()
                         Button("添加应用…", action: addApp)
                     }
@@ -81,7 +70,7 @@ struct PreferencesPage: View {
                             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
                             Text(url?.deletingPathExtension().lastPathComponent ?? bundle).lineLimit(1)
                             Spacer()
-                            IconButton(name: "minus.circle", help: "允许排列") {
+                            IconButton(name: "minus.circle", help: "允许合并") {
                                 var options = store.options
                                 options.excluded.remove(bundle)
                                 store.updateOptions(options)
@@ -111,74 +100,16 @@ struct PreferencesPage: View {
     }
 }
 
-struct KeysPage: View {
-    let store: MeldStore
-    private let rows = [
-        ("打开 Meld", "M", "open"), ("排列所有窗口", "A", "arrange"), ("恢复当前窗口浮动", "F", "float"),
-        ("显示全部", "Space", "everything"), ("聚焦或取消聚焦", "↩", "frame-window"),
-        ("退出一层", "↑", "zoom-out"), ("进入一层", "↓", "zoom-in"),
-        ("左 / 右相邻窗口", "← / →", "neighbour?dir=left"), ("上 / 下相邻窗口", "⇧ ↑ / ↓", "neighbour?dir=up"),
-        ("后退 / 前进", "[ / ]", "back"), ("下一个标签", "T", "next-tab"), ("上一个标签", "⇧ T", "previous-tab"),
-        ("显示或隐藏桌面区域", "D", "toggle-desktop"), ("在一旁打开访达", "N", "split-finder"),
-        ("保存视图", "⇧ 1–9", "save-view?n=1"), ("打开视图", "1–9", "view?n=1")
-    ]
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                SettingsGroup(title: "全局快捷键") {
-                    Toggle("启用快捷键", isOn: store.option(\.keys))
-                    Divider()
-                    Picker("组合键", selection: store.option(\.alternate)) {
-                        Text("⌃ ⌥").tag(false)
-                        Text("⌃ ⌥ ⌘").tag(true)
-                    }.pickerStyle(.segmented).frame(width: 270)
-                    if !store.authorized {
-                        Text("开启辅助功能后生效，演示期间不会占用快捷键。").font(.callout).foregroundStyle(.secondary)
-                    } else if !store.conflicts.isEmpty {
-                        Text("以下按键不可用，可切换组合键重试。  " + store.conflicts.joined(separator: "、"))
-                            .font(.callout).foregroundStyle(.orange)
-                    }
-                    if store.overviewKey == "0" {
-                        Text("\(store.options.prefix)Space 已被占用，使用 \(store.options.prefix)0 显示全部。")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                SettingsGroup(title: "操作与命令") {
-                    Text("点击右侧图标，复制对应的 meld:// 链接。").font(.callout).foregroundStyle(.secondary)
-                    ForEach(rows.indices, id: \.self) { index in
-                        let row = rows[index]
-                        Divider()
-                        HStack {
-                            Text(row.0)
-                            Spacer()
-                            Text(store.options.prefix + " " + (row.2 == "everything" ? store.overviewKey : row.1))
-                                .font(.system(size: 13, weight: .medium, design: .rounded))
-                                .padding(.horizontal, 8).frame(height: 24)
-                                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                            IconButton(name: "link", help: "复制 meld://" + row.2, size: 24) {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString("meld://" + row.2, forType: .string)
-                                store.toast("已复制链接")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 struct Guide: View {
     let store: MeldStore
     var body: some View {
         VStack(alignment: .leading, spacing: 21) {
             Text("使用 Meld").font(.title2.bold())
-            row("rectangle.split.2x1", "分屏与停靠", "拖动窗口标题栏到屏幕边缘或另一个窗口的边缘，看到高亮后松开。拖动中间的分隔线可以改变两侧大小。")
-            row("square.on.square", "合并窗口", "选中至少两个窗口。拖顶部空白处移动整组，拖边角调整大小。右上角可添加窗口或并排查看，拖出一个标签可让它单独浮动。")
-            row("arrow.up.left.and.arrow.down.right", "聚焦与返回", "双击预览或已停靠窗口的标题栏空白处聚焦。按住 ⌘ ⇧ 框住多个窗口的中心，可同时放大。用 \(store.options.prefix)\(store.overviewKey) 显示全部。")
-            row("bookmark", "保存布局", "用 \(store.options.prefix)⇧ 加数字 1–9 保存视图。用 \(store.options.prefix) 加相同数字切换。")
-            row("menubar.rectangle", "菜单栏常驻", "关闭面板后，点击屏幕顶部的分栏图标可重新打开。选择「全部浮动」或退出 Meld 可以恢复窗口。")
+            row("square.on.square", "合并窗口", "点击「合并窗口」勾选两个或更多窗口，或拖动窗口悬停在另一个窗口上约 0.4 秒松开，即可放入同一个外框。")
+            row("rectangle.split.2x1", "组内并排显示", "点击外框右上角的分栏按钮，让组内两个 App 并排显示。拖动中间的分隔线可调整两侧宽度，缩放整组时会保留比例。")
+            row("arrow.up.left.and.arrow.down.right", "移动与缩放", "拖动顶部手柄或空白处移动整组，拖动四边或四角调整大小，双击顶部放大或还原。按住 ⌥ 在组内捏合可连续缩放。")
+            row("arrow.left.arrow.right", "标签排序与移出", "点击标签切换 App，左右拖动标签调整顺序，将标签拖出标签栏或右键即可移出。按住 ⌥ 拖动组内窗口的标题栏可将其拖入其他窗口组。")
+            row("menubar.rectangle", "菜单栏常驻", "关闭面板后，点击顶部菜单栏图标可随时合并或解散窗口组。退出 Meld 会自动恢复所有窗口原位。")
             HStack {
                 Spacer()
                 Button("知道了") { store.showingGuide = false }.buttonStyle(CapsuleAction(primary: true))

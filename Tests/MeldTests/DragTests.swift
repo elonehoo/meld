@@ -19,7 +19,7 @@ final class DragTests: XCTestCase {
         XCTAssertTrue(drag.hovering("B", at: 2.40))
     }
 
-    func testDwellMustStayOnSameTargetAndResetAtEdges() {
+    func testDwellMustStayOnSameTargetAndResetWhenLeaving() {
         var drag = WindowDrag(id: "A", start: down, original: original)
         drag.observe(point, frame: original.offsetBy(dx: 600, dy: -40))
         XCTAssertFalse(drag.hovering("B", at: 0))
@@ -62,11 +62,12 @@ final class DragTests: XCTestCase {
     }
 
     private func plan(_ ids: [String]) -> Plan {
-        Plan(state: ViewState(layout: Preset.tabs.make(ids)), bounds: original,
-             visible: Set(ids), gap: 0)
+        var state = GroupState()
+        state.merge(ids)
+        return Plan(state: state, bounds: original, visible: Set(ids), inset: 0)
     }
 
-    func testEdgesAndCornersRemainResizableWithoutDocking() throws {
+    func testEdgesAndCornersRemainResizableWithoutDragMerge() throws {
         let group = plan(["A", "B"])
         let frame = try XCTUnwrap(group.targets["A"])
         let points = [CGPoint(x: frame.minX - 7, y: frame.midY),
@@ -77,7 +78,7 @@ final class DragTests: XCTestCase {
                       CGPoint(x: frame.maxX - 2, y: frame.maxY - 2)]
         for start in points {
             var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [item("A", frame: frame)],
-                                                     plans: [group], docking: false, current: { _ in nil }))
+                                                     plans: [group], dragMerge: false, current: { _ in nil }))
             let resized = frame.insetBy(dx: 32, dy: 18)
             drag.observe(start, frame: resized)
             XCTAssertNil(drag.liveFrame)
@@ -89,40 +90,32 @@ final class DragTests: XCTestCase {
         }
     }
 
-    func testSingleDockedWindowAndResizeThreshold() throws {
-        let single = plan(["A"])
+    func testFloatingWindowEdgeIsNotTrackedForResize() {
         let start = CGPoint(x: original.maxX, y: original.midY)
-        var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [item("A", frame: original)],
-                                                 plans: [single], docking: false, current: { _ in nil }))
-        drag.observe(point, frame: original.insetBy(dx: 1, dy: 0))
-        XCTAssertNil(drag.liveFrame)
-        let resized = original.insetBy(dx: 6, dy: 0)
-        drag.observe(point, frame: resized)
-        drag.observe(point, frame: nil)
-        XCTAssertEqual(drag.liveFrame, resized)
         XCTAssertNil(WindowDrag.begin(at: start, windows: [item("A", frame: original)],
-                                      plans: [], docking: true, current: { _ in nil }))
+                                      plans: [], dragMerge: true, current: { _ in nil }))
     }
 
-    func testResizingNeverReachesThroughFrontWindow() {
-        let single = plan(["behind"])
-        let top = item("front", frame: original.insetBy(dx: -30, dy: -30))
-        let behind = item("behind", frame: original)
-        let edge = CGPoint(x: original.maxX - 2, y: original.midY)
-        XCTAssertNil(WindowDrag.begin(at: edge, windows: [top, behind], plans: [single],
-                                      docking: true, current: { _ in nil }))
-        let drag = WindowDrag.begin(at: edge, windows: [behind, top], plans: [single],
-                                    docking: true, current: { _ in nil })
+    func testResizingNeverReachesThroughFrontWindow() throws {
+        let group = plan(["behind", "peer"])
+        let frame = try XCTUnwrap(group.targets["behind"])
+        let top = item("front", frame: frame.insetBy(dx: -30, dy: -30))
+        let behind = item("behind", frame: frame)
+        let edge = CGPoint(x: frame.maxX - 2, y: frame.midY)
+        XCTAssertNil(WindowDrag.begin(at: edge, windows: [top, behind], plans: [group],
+                                      dragMerge: true, current: { _ in nil }))
+        let drag = WindowDrag.begin(at: edge, windows: [behind, top], plans: [group],
+                                    dragMerge: true, current: { _ in nil })
         XCTAssertEqual(drag?.id, behind.id)
     }
 
-    func testNewlyDockedGroupMovesAsOneWithDockingOff() throws {
+    func testGroupMovesAsOneWithDragMergeOff() throws {
         let group = plan(["A", "B"])
         let frame = try XCTUnwrap(group.targets["A"])
         let outdated = item("A", frame: frame.offsetBy(dx: 750, dy: 230))
         let start = CGPoint(x: frame.midX, y: frame.maxY - 20)
         var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [outdated, item("B", frame: frame)],
-                                                 plans: [group], docking: false, current: { _ in frame }))
+                                                 plans: [group], dragMerge: false, current: { _ in frame }))
         XCTAssertEqual(drag.original, frame)
         XCTAssertEqual(drag.id, "A")
         XCTAssertEqual(drag.group, ["A", "B"])
@@ -135,62 +128,67 @@ final class DragTests: XCTestCase {
         XCTAssertEqual(drag.liveFrame, further)
         drag.observe(start, frame: frame)
         XCTAssertEqual(drag.liveFrame, frame)
-        XCTAssertFalse(drag.canDock(docking: true, requireOption: false, optionPressed: false))
-        XCTAssertFalse(drag.canDock(docking: true, requireOption: false, optionPressed: true))
+        XCTAssertFalse(drag.canMerge(dragMerge: true, requireOption: false, optionPressed: false))
+        XCTAssertFalse(drag.canMerge(dragMerge: true, requireOption: false, optionPressed: true))
     }
 
     func testContainerFollowsBeforeTheWindowLeavesIt() throws {
-        let start = CGPoint(x: original.midX, y: original.maxY - 50)
-        func moving(_ plan: Plan, by distance: CGFloat) throws -> Bool {
-            let frame = try XCTUnwrap(plan.targets["A"])
-            var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [item("A", frame: frame)], plans: [plan],
-                                                      docking: true, current: { _ in frame }))
-            drag.observe(CGPoint(x: start.x + distance, y: start.y), frame: frame.offsetBy(dx: distance, dy: 0))
+        let group = plan(["A", "B"])
+        let frame = try XCTUnwrap(group.targets["A"])
+        let start = CGPoint(x: frame.midX, y: frame.maxY - 50)
+        func moving(in plans: [Plan], target: CGRect, by distance: CGFloat) throws -> Bool {
+            var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [item("A", frame: target)], plans: plans,
+                                                      dragMerge: true, current: { _ in target }))
+            drag.observe(CGPoint(x: start.x + distance, y: start.y), frame: target.offsetBy(dx: distance, dy: 0))
             return drag.moving
         }
-        XCTAssertFalse(try moving(plan(["A", "B"]), by: 2))
-        XCTAssertTrue(try moving(plan(["A", "B"]), by: 4))
-        XCTAssertFalse(try moving(plan(["A"]), by: 4))
-        XCTAssertTrue(try moving(plan(["A"]), by: 9))
+        XCTAssertFalse(try moving(in: [group], target: frame, by: 2))
+        XCTAssertTrue(try moving(in: [group], target: frame, by: 4))
+        XCTAssertFalse(try moving(in: [], target: frame, by: 4))
+        XCTAssertTrue(try moving(in: [], target: frame, by: 9))
     }
 
-    func testOptionMovesOneGroupMemberWithoutLiveChanges() throws {
+    func testOptionMovesOneGroupMemberToMergeElsewhere() throws {
         let group = plan(["A", "B"])
         let frame = try XCTUnwrap(group.targets["A"])
         let start = CGPoint(x: frame.midX, y: frame.maxY - 20)
         var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [item("A", frame: frame)],
-                                                 plans: [group], docking: true, optionPressed: true, current: { _ in nil }))
+                                                 plans: [group], dragMerge: true, optionPressed: true, current: { _ in nil }))
         drag.observe(CGPoint(x: start.x + 66, y: start.y), frame: frame.offsetBy(dx: 66, dy: 0))
         XCTAssertTrue(drag.moving)
         XCTAssertNil(drag.liveFrame)
-        XCTAssertFalse(drag.canDock(docking: true, requireOption: false, optionPressed: false))
-        XCTAssertTrue(drag.canDock(docking: true, requireOption: false, optionPressed: true))
-        XCTAssertFalse(drag.canDock(docking: false, requireOption: false, optionPressed: true))
+        XCTAssertFalse(drag.canMerge(dragMerge: true, requireOption: false, optionPressed: false))
+        XCTAssertTrue(drag.canMerge(dragMerge: true, requireOption: false, optionPressed: true))
+        XCTAssertFalse(drag.canMerge(dragMerge: false, requireOption: false, optionPressed: true))
     }
 
-    func testPlainGroupMoveNeverDocksAndSingleWindowStillCan() throws {
-        for ids in [["A", "B"], ["A"]] {
-            let plan = plan(ids)
-            let frame = try XCTUnwrap(plan.targets["A"])
-            let start = CGPoint(x: frame.midX, y: frame.maxY - 20)
-            var drag = try XCTUnwrap(WindowDrag.begin(at: start, windows: [item("A", frame: frame)],
-                                                     plans: [plan], docking: true, current: { _ in nil }))
-            drag.observe(start, frame: frame)
-            XCTAssertFalse(drag.moving)
-            XCTAssertNil(drag.liveFrame)
-            let moved = frame.offsetBy(dx: 70, dy: 0)
-            drag.observe(CGPoint(x: start.x + 70, y: start.y), frame: moved)
-            XCTAssertTrue(drag.moving)
-            XCTAssertEqual(drag.liveFrame, ids.count > 1 ? moved : nil)
-            XCTAssertEqual(drag.canDock(docking: true, requireOption: false, optionPressed: false), ids.count == 1)
-        }
+    func testPlainGroupMoveNeverMergesWhileFloatingWindowCan() throws {
+        let group = plan(["A", "B"])
+        let groupFrame = try XCTUnwrap(group.targets["A"])
+        let groupStart = CGPoint(x: groupFrame.midX, y: groupFrame.maxY - 20)
+        var groupDrag = try XCTUnwrap(WindowDrag.begin(at: groupStart, windows: [item("A", frame: groupFrame)],
+                                                       plans: [group], dragMerge: true, current: { _ in nil }))
+        let groupMoved = groupFrame.offsetBy(dx: 70, dy: 0)
+        groupDrag.observe(CGPoint(x: groupStart.x + 70, y: groupStart.y), frame: groupMoved)
+        XCTAssertTrue(groupDrag.moving)
+        XCTAssertEqual(groupDrag.liveFrame, groupMoved)
+        XCTAssertFalse(groupDrag.canMerge(dragMerge: true, requireOption: false, optionPressed: false))
+
+        let floatStart = CGPoint(x: original.midX, y: original.maxY - 20)
+        var floatDrag = try XCTUnwrap(WindowDrag.begin(at: floatStart, windows: [item("C", frame: original)],
+                                                       plans: [group], dragMerge: true, current: { _ in nil }))
+        floatDrag.observe(CGPoint(x: floatStart.x + 70, y: floatStart.y), frame: original.offsetBy(dx: 70, dy: 0))
+        XCTAssertTrue(floatDrag.moving)
+        XCTAssertNil(floatDrag.liveFrame)
+        XCTAssertTrue(floatDrag.canMerge(dragMerge: true, requireOption: false, optionPressed: false))
+        XCTAssertFalse(floatDrag.canMerge(dragMerge: true, requireOption: true, optionPressed: false))
+        XCTAssertTrue(floatDrag.canMerge(dragMerge: true, requireOption: true, optionPressed: true))
     }
 
     func testContainerAimsAtWhereTheDraggedWindowWillBe() {
         let refresh = 1.0 / 60, size = CGSize(width: 700, height: 500)
         func window(_ x: CGFloat, _ y: CGFloat = 300) -> CGRect { CGRect(origin: CGPoint(x: x, y: y), size: size) }
         var forecast = DragForecast()
-        // Two positions say too little about the speed.
         XCTAssertEqual(forecast.aim(window(100), at: 0, refresh: refresh), window(100))
         XCTAssertEqual(forecast.aim(window(110), at: refresh, refresh: refresh), window(110))
         var time = refresh
@@ -202,7 +200,6 @@ final class DragTests: XCTestCase {
             XCTAssertEqual(aim.minY, 300 - (CGFloat(step) + DragForecast.lead) * 5, accuracy: 1)
             XCTAssertEqual(aim.size, size)
         }
-        // Once the window rests, so does its container.
         var aim = CGRect.zero
         for _ in 0..<4 { time += refresh; aim = forecast.aim(window(300, 200), at: time, refresh: refresh) }
         XCTAssertEqual(aim, window(300, 200))
@@ -212,7 +209,6 @@ final class DragTests: XCTestCase {
         let refresh = 1.0 / 60
         var forecast = DragForecast()
         for step in 0..<20 {
-            // The left and the bottom edge follow the pointer, the others stay.
             let distance = CGFloat(step) * 12
             let frame = CGRect(x: 100 + distance, y: 200 + distance / 2, width: 900 - distance, height: 700 - distance / 2)
             let aim = forecast.aim(frame, at: Double(step) * refresh, refresh: refresh)

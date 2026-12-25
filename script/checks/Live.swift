@@ -110,8 +110,6 @@ enum Live {
             } while Date() < deadline
             return false
         }
-        // The app's own windows wait in a corner. macOS keeps a sliver of the
-        // title bar on the display.
         func outOfSight(_ ids: String...) -> Bool {
             wait {
                 ids.allSatisfy { id in
@@ -147,7 +145,7 @@ enum Live {
         try require(!store.mergeWindows([first, first]), "Do not merge one window with itself")
         try require(store.mergeWindows([first, other]) && wait(until: matchesPlan), "Merge the two selected apps directly")
         try require(store.access.currentFrame(untouched) == originals[untouched], "Unselected floating window stays in place")
-        guard let node = store.state.layout.node(for: first), let shell = store.overlays.groups[node] else {
+        guard let node = store.state.groupID(for: first), let shell = store.overlays.groups[node] else {
             throw Failure(description: "No group panel")
         }
         try require(panelCoversOnlyBackground(shell, ids: [first], hidden: [other]),
@@ -176,8 +174,6 @@ enum Live {
         try require(hit === shell.header &&
                     shell.shell.hitTest(CGPoint(x: 3, y: 8)) === shell.shell && headerAccessible(),
                     "Pointer hits the tab bar and bottom-left resize edge")
-        // The edges of the apps are those of the container. Presses there have
-        // to reach Meld, and all others the app.
         func gripsReachable(_ inside: [String]) -> Bool {
             guard let group = store.arrangement.plans[main.id]?.groups[node] else { return false }
             let outer = group.outer, free = outer.insetBy(dx: GroupFrame.hold + 1, dy: GroupFrame.corner + 2)
@@ -216,8 +212,6 @@ enum Live {
                               width: min(main.usable.width - 230, 1740), height: min(main.usable.height - 230, 1860))
             shell.shell.resize?(base, true)
             func measure(_ name: String, hold: () -> Void, update: (Int, Bool) -> Void) throws {
-                // Time work done on the UI thread, separately from the time
-                // spent waiting for the next 60 Hz input.
                 var times = [Double]()
                 let ids = [first, other]
                 try require(wait { ids.allSatisfy { store.access.liveFrame($0) == store.arrangement.plans[main.id]?.targets[$0] } },
@@ -232,7 +226,6 @@ enum Live {
                 hold()
                 for step in 0..<100 {
                     let start = clock.systemUptime
-                    // Always a new position. Going back over old ones is cheaper.
                     let offset = step * 3 / 2
                     update(offset, false)
                     CATransaction.flush()
@@ -270,7 +263,7 @@ enum Live {
                 shell.shell.resize?(CGRect(x: base.minX, y: base.minY + CGFloat(amount),
                                            width: base.width - CGFloat(amount), height: base.height - CGFloat(amount)), finished)
             }
-            store.perform(.floatAll)
+            store.dissolveAll()
             try require(originals.allSatisfy { store.access.currentFrame($0.key) == $0.value }, "Restore benchmark windows")
             return
         }
@@ -308,9 +301,6 @@ enum Live {
         var taller = target
         taller.size.height += 16
         _ = store.access.setFrame(taller, for: first)
-        if store.access.currentFrame(first) != taller {
-            print("Overrun test expected \(taller), got \(String(describing: store.access.currentFrame(first)))")
-        }
         try require(store.access.currentFrame(first) == taller && headerAccessible() &&
                     receivesClick(Int(store.access.number(for: first)!), CGPoint(x: target.midX, y: target.midY)),
                     "A 16-point overrun leaves tab and action clicks above the app, and the app content clickable")
@@ -330,9 +320,6 @@ enum Live {
             throw Failure(description: "Tab controls missing from Accessibility")
         }
         try require(tabs[1].accessibilityPerformPress(), "Selecting the second tab through its button")
-        if shell.frame != adjusted || !matchesPlan() || store.overlays.groups[node] !== shell {
-            print("Expected \(adjusted), actual shell \(shell.frame), match \(matchesPlan())")
-        }
         try require(panelCoversOnlyBackground(shell, ids: [other], hidden: [first]) &&
                     store.overlays.groups[node] === shell && matchesPlan() && shell.frame == adjusted && headerAccessible(),
                     "Switching apps keeps the same physical frame and foreground content")
@@ -347,11 +334,11 @@ enum Live {
                     "Both apps remain interactive above one split container")
         try require(wait(1) { gripsReachable([first, other]) }, "The divider belongs to Meld as well")
         shell.shell.slide?(shell.frame.minX + shell.frame.width * 0.4, true)
-        let ratio = store.state.groups?[node]?.split
+        let ratio = store.state.group(id: node)?.split
         try require(matchesPlan() && abs((ratio ?? 0) - 0.4) < 0.01, "Split handle changes real pane widths")
         try capture("split", panel: shell, children: [first, other].compactMap(store.access.number), pids: pids)
         shell.shell.resize?(moved.insetBy(dx: 30, dy: 30), true)
-        try require(matchesPlan() && ratio == store.state.groups?[node]?.split, "Outer resize preserves the split ratio")
+        try require(matchesPlan() && ratio == store.state.group(id: node)?.split, "Outer resize preserves the split ratio")
         shell.header.toggleSplit?()
         let beforeResize = store.access.currentFrame(other)!
         let manual = beforeResize.insetBy(dx: 20, dy: 22)
@@ -373,30 +360,13 @@ enum Live {
         let lost = shell.frame.offsetBy(dx: 40, dy: 0)
         try require(outOfSight(first, other) && wait(3) { !store.resizing } && matchesPlan() && shell.frame == lost,
                     "A drag without a mouse-up still brings the apps back")
-        store.perform(.back)
-        store.perform(.back)
-        try require(matchesPlan() && shell.frame == previous, "One undo restores an entire scaling gesture")
-        store.dock(untouched, edge: .center, target: first, activate: true)
+        store.attachWindow(untouched, to: first, activate: true)
         shell.header.select?(other)
         shell.header.toggleSplit?()
         shell.header.select?(untouched)
         shell.header.select?(first)
         try require(Set(store.arrangement.plans[main.id]!.active) == [first, untouched] && matchesPlan(),
                     "Returning to the left pane preserves the third tab on the right")
-        shell.header.toggleSplit?()
-        shell.header.detach?(untouched)
-        try require(store.access.currentFrame(untouched) == originals[untouched] && store.overlays.groups[node] === shell,
-                    "A detached third tab restores its own frame only")
-        shell.header.detach?(other)
-        try require(!shell.isVisible && !bar.isVisible && originals.allSatisfy { store.access.currentFrame($0.key) == $0.value },
-                    "Dissolving a group restores each original frame and removes the shell")
-        store.arrange(.left)
-        try require(matchesPlan() && store.limits.isEmpty, "Physical frames match the three-way split")
-        let seam = store.arrangement.plans[main.id]!.layout.seams.first { $0.vertical }!
-        store.resize(seam.id, ratio: 0.4, finished: false)
-        try require(outOfSight(first, other, untouched) && stage() != nil, "Dragging a divider uses the stand-in for plain windows")
-        store.resize(seam.id, ratio: 0.45, finished: true)
-        try require(matchesPlan() && store.arrangement.away.isEmpty && wait { stage() == nil }, "Both sides of the divider return resized")
         if CGPreflightScreenCaptureAccess() {
             store.controlVisible = true
             store.options.previews = true
@@ -404,47 +374,27 @@ enum Live {
             for _ in 0..<25 where store.previews.images.isEmpty {
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
             }
-            try require(Set(store.previews.images.keys) == Set(originals.keys), "Window thumbnails for test windows only")
+            try require(Set(store.previews.images.keys) == Set([first, untouched]), "Window thumbnails for visible group windows")
             store.controlVisible = false
             store.options.previews = false
             try require(store.previews.images.isEmpty, "Window thumbnails cleared after closing panel")
         } else {
             print("No screen recording permission, skipping thumbnail check")
         }
-        store.dock(first, edge: .center, target: other)
+        shell.header.toggleSplit?()
+        shell.header.detach?(untouched)
+        try require(store.access.currentFrame(untouched) == originals[untouched] && store.overlays.groups[node] === shell,
+                    "A detached third tab restores its own frame only")
+        shell.header.detach?(other)
+        try require(!shell.isVisible && !bar.isVisible && originals.allSatisfy { store.access.currentFrame($0.key) == $0.value },
+                    "Dissolving a group restores each original frame and removes the shell")
+        store.attachWindow(first, to: other, activate: true)
         try require(matchesPlan() && store.access.currentFrame(first) == store.access.currentFrame(other),
-                    "Cross-application tabs have a shared frame")
+                    "Drag-merge style attach creates a cross-application group")
         store.select(other, activate: true)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
         try require(readFixtures().first?.id == other, "Tab selection changes the actual window order")
-        store.overlays.sync()
-        let overlays = NSApp.windows.compactMap { $0 as? NSPanel }.filter(\.isVisible)
-        try require(overlays.contains { panel in
-            store.arrangement.plans[main.id]!.groups.values.contains { $0.outer == panel.frame }
-        }, "Group frame visible around the actual windows")
-        try require(overlays.contains { panel in
-            store.arrangement.plans[main.id]!.layout.seams.contains(where: { $0.frame == panel.frame })
-        }, "Resize handle sits between actual windows")
-        store.save(2)
-        store.focus(other, activate: true)
-        try require(matchesPlan() && store.arrangement.plans[main.id]?.active == [other], "Focused tab group fills display")
-        store.perform(.everything)
-        try require(matchesPlan() && store.arrangement.plans[main.id]?.active.count == 2, "Return to overview")
-        store.arrange(.grid)
-        store.recall(2)
-        try require(matchesPlan() && store.state.layout.node(for: first) == store.state.layout.node(for: other),
-                    "Restore saved tab selection and layout")
-        store.perform(.floatAll)
+        store.dissolveAll()
         try require(originals.allSatisfy { store.access.currentFrame($0.key) == $0.value }, "Restore all three original frames")
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.elonehoo.Meld").isEmpty else {
-            print("Meld is running, leaving its active hotkeys untouched")
-            return
-        }
-        let keys = HotKeys()
-        let conflicts = keys.register(alternate: false) { _ in }
-        print("Overview shortcut: ⌃⌥" + (keys.overviewUsesZero ? "0" : "Space"))
-        keys.unregister()
-        if !conflicts.isEmpty { print("Conflicts: \(conflicts.joined(separator: ", "))") }
-        try require(conflicts.count < 35, "Carbon registration and cleanup (\(35 - conflicts.count)/35 available)")
     }
 }

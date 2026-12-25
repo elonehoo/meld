@@ -16,12 +16,5 @@
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAccessibilityUsageDescription</key><string>Meld 需要辅助功能权限才能移动和调整你选择的窗口。</string>
-  <key>CFBundleURLTypes</key>
-  <array>
-    <dict>
-      <key>CFBundleURLName</key><string>com.elonehoo.Meld.command</string>
-      <key>CFBundleURLSchemes</key><array><string>meld</string></array>
-    </dict>
-  </array>
 </dict>
 </plist>

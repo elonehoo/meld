@@ -13,37 +13,37 @@ import MeldCore
 extension WindowAccess: WindowDriver {}
 
 struct Plan: Equatable {
-    let layout: LayoutResult
+    let projected: [ProjectedGroup]
     var targets = [String: CGRect]()
     var groups = [UUID: GroupFrame]()
     var tabs: [UUID: CGRect] { groups.mapValues(\.strip) }
     var active = [String]()
 
-    init(state: ViewState, bounds: CGRect, visible: Set<String>, gap: CGFloat,
+    init(state: GroupState, bounds: CGRect, visible: Set<String>, inset: CGFloat = 10,
          bottomLimits: [String: CGFloat] = [:]) {
-        let hidden = state.hidden(visible: visible)
-        let projected = state.project(in: bounds.insetBy(dx: gap, dy: gap), hidden: hidden, gap: gap)
-        var frames = projected.frames
-        let adjusted = projected.tiles.map { tile -> LayoutTile in
-            guard !bottomLimits.isEmpty, state.layout.windows(in: tile.id).count > 1,
-                  let floor = tile.windows.compactMap({ bottomLimits[$0] }).max() else { return tile }
-            let inset = floor - tile.frame.minY
-            guard inset > 0, tile.frame.height - inset >= 170 else { return tile }
-            let outer = tile.frame.divided(atDistance: inset, from: .minYEdge).remainder
-            frames[tile.id] = outer
-            return LayoutTile(id: tile.id, frame: outer, windows: tile.windows, active: tile.active)
+        let base = state.project(in: bounds.insetBy(dx: inset, dy: inset), visible: visible)
+        let adjusted = base.map { item -> ProjectedGroup in
+            guard !bottomLimits.isEmpty,
+                  let floor = item.windows.compactMap({ bottomLimits[$0] }).max() else { return item }
+            let delta = floor - item.frame.minY
+            guard delta > 0, item.frame.height - delta >= 170 else { return item }
+            let outer = item.frame.divided(atDistance: delta, from: .minYEdge).remainder
+            return ProjectedGroup(
+                id: item.id, frame: outer, windows: item.windows,
+                active: item.active, pair: item.pair, split: item.split, zoomed: item.zoomed
+            )
         }
-        layout = LayoutResult(tiles: adjusted, seams: projected.seams, frames: frames)
-        for tile in layout.tiles where tile.active != ViewState.desktop {
-            if state.layout.windows(in: tile.id).count > 1 && tile.frame.height > 80 && tile.frame.width > 54 {
-                let group = GroupFrame(tile: tile, group: state.groups?[tile.id])
-                groups[tile.id] = group
+        projected = adjusted
+        for item in adjusted {
+            if item.frame.height > 80 && item.frame.width > 54 {
+                let group = GroupFrame(group: item)
+                groups[item.id] = group
                 for (id, rect) in group.panes { targets[id] = rect.integral }
-                active += (group.pair ?? []).filter { $0 != tile.active }
+                active += (group.pair ?? []).filter { $0 != item.active }
             } else {
-                for id in tile.windows { targets[id] = tile.frame.integral }
+                for id in item.windows { targets[id] = item.frame.integral }
             }
-            active.append(tile.active)
+            active.append(item.active)
         }
     }
 }
@@ -76,6 +76,41 @@ final class Arrangement {
         unresolved[id] = nil
         bottomLimits[id] = nil
         away[id] = nil
+    }
+
+    /// Transfer bookkeeping when a macOS native window tab replaces another tab
+    /// inside the same NSWindowTabGroup. Deliberately leaves `plans` untouched
+    /// so the next `apply` enforces the group frame on the newly visible tab.
+    func replace(_ mapping: [String: String]) {
+        guard !mapping.isEmpty else { return }
+        var nextOriginals = originals
+        var nextOwners = owners
+        var nextAway = away
+        var nextBottom = bottomLimits
+        for (old, new) in mapping where old != new {
+            if let orig = originals[old] {
+                if nextOriginals[new] == nil { nextOriginals[new] = orig }
+                if !mapping.values.contains(old) { nextOriginals[old] = nil }
+            }
+            if let owner = owners[old] {
+                nextOwners[new] = owner
+                if !mapping.values.contains(old) { nextOwners[old] = nil }
+            }
+            if let parked = away[old] {
+                nextAway[new] = parked
+                if !mapping.values.contains(old) { nextAway[old] = nil }
+            }
+            if let limit = bottomLimits[old] {
+                nextBottom[new] = limit
+                if !mapping.values.contains(old) { nextBottom[old] = nil }
+            }
+            failed.remove(old)
+            unresolved[old] = nil
+        }
+        originals = nextOriginals
+        owners = nextOwners
+        away = nextAway
+        bottomLimits = nextBottom
     }
 
     func restore(_ id: String, displays: [Display], keep: Bool = false) {
@@ -160,20 +195,20 @@ final class Arrangement {
         return blocked
     }
 
-    private func plan(_ state: ViewState, on display: Display, visible: Set<String>, gap: CGFloat) -> Plan {
-        Plan(state: state, bounds: display.usable, visible: visible, gap: gap,
+    private func plan(_ state: GroupState, on display: Display, visible: Set<String>, inset: CGFloat) -> Plan {
+        Plan(state: state, bounds: display.usable, visible: visible, inset: inset,
              bottomLimits: bottomLimits.compactMapValues { $0.display == display ? $0.y : nil })
     }
 
     /// Only the stage moves during a drag. The apps are given one final frame.
-    func preview(_ state: ViewState, on display: Display, visible: Set<String>, gap: CGFloat) {
-        plans[display.id] = plan(state, on: display, visible: visible, gap: gap)
+    func preview(_ state: GroupState, on display: Display, visible: Set<String>, inset: CGFloat = 10) {
+        plans[display.id] = plan(state, on: display, visible: visible, inset: inset)
     }
 
     @discardableResult
-    func apply(_ state: ViewState, on display: Display, displays: [Display], visible: Set<String>,
-               gap: CGFloat, activate: String? = nil, force: Bool = false) -> Set<String> {
-        let plan = plan(state, on: display, visible: visible, gap: gap)
+    func apply(_ state: GroupState, on display: Display, displays: [Display], visible: Set<String>,
+               inset: CGFloat = 10, activate: String? = nil, force: Bool = false) -> Set<String> {
+        let plan = plan(state, on: display, visible: visible, inset: inset)
         let returning = away
         bringBack(plan.targets)
         for id in returning.keys where plan.targets[id] == nil && driver.currentFrame(id) != nil { away[id] = nil }
@@ -181,10 +216,6 @@ final class Arrangement {
         let members = Set(state.ids)
         for id in owners.keys.filter({ owners[$0] == display.id && !members.contains($0) }) {
             restore(id, displays: displays)
-        }
-        // Focusing the reserved desktop makes every managed window float temporarily.
-        if plan.active.isEmpty && plan.layout.tiles.first?.active == ViewState.desktop {
-            for id in members.intersection(visible) { restore(id, displays: displays, keep: true) }
         }
         var issues = Set<String>()
         let newlyActive = Set(plan.active).subtracting(old?.active ?? [])
@@ -207,7 +238,6 @@ final class Arrangement {
             } else { issues.insert(id) }
             if issues.contains(id) { failed.insert(id) } else { failed.remove(id) }
         }
-        // Re-raise all selected tabs after changing the zoom level or tab set.
         if force || old?.active != plan.active || old?.targets != plan.targets {
             for id in plan.active where id != activate { driver.raise(id, activate: false) }
         }

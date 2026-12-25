@@ -6,6 +6,7 @@ struct WindowDrag {
     let start: CGPoint
     let original: CGRect
     let group: Set<String>
+    let inGroup: Bool
     private let followsGroup: Bool
     private let canResize: Bool
     private let canMove: Bool
@@ -14,13 +15,15 @@ struct WindowDrag {
     private var target: String?
     private var entered: TimeInterval = 0
 
-    init(id: String, start: CGPoint, original: CGRect, group: Set<String> = [],
+    init(id: String, start: CGPoint, original: CGRect, group: Set<String> = [], inGroup: Bool? = nil,
          canResize: Bool = false, canMove: Bool = true, dragMember: Bool = false) {
         self.id = id
         self.start = start
         self.original = original
         self.group = group
-        self.followsGroup = group.count > 1 && !dragMember
+        let grouped = inGroup ?? !group.isEmpty
+        self.inGroup = grouped
+        self.followsGroup = grouped && !dragMember
         self.canResize = canResize
         self.canMove = canMove
     }
@@ -28,7 +31,7 @@ struct WindowDrag {
     // Windows arrive front to back. Never reach through a foreground window
     // to a covered resize handle. macOS accepts drags just outside the frame.
     static func begin(at point: CGPoint, windows: [ManagedWindow], plans: [Plan],
-                      docking: Bool, optionPressed: Bool = false, current: (String) -> CGRect?) -> WindowDrag? {
+                      dragMerge: Bool, optionPressed: Bool = false, current: (String) -> CGRect?) -> WindowDrag? {
         let margin: CGFloat = 8
         for window in windows where window.onScreen && !window.minimized {
             let plan = plans.first { $0.targets[window.id] != nil }
@@ -37,23 +40,24 @@ struct WindowDrag {
                 rect.insetBy(dx: -margin, dy: -margin).contains(point)
             }
             guard near(window.frame) || target.map(near) == true else { continue }
-            // A new split may have moved a window since the last desktop scan.
+            // A recent group change may have moved a window since the last scan.
             let frame = target != nil && target != window.frame ? current(window.id) ?? window.frame : window.frame
             guard near(frame) else { continue }
-            let edge = plan != nil && !frame.insetBy(dx: margin, dy: margin).contains(point)
+            let projected = plan?.projected.first { $0.windows.contains(window.id) }
+            let grouped = projected != nil
+            let edge = grouped && !frame.insetBy(dx: margin, dy: margin).contains(point)
             let nearTitle = frame.contains(point) && point.y > frame.maxY - min(frame.height / 2, 96)
-            let tile = plan?.layout.tiles.first { $0.windows.contains(window.id) }
-            let group = Set(tile?.windows ?? [])
-            let move = nearTitle && (docking || group.count > 1)
+            let group = Set(projected?.windows ?? [])
+            let move = nearTitle && (dragMerge || grouped)
             guard edge || move else { return nil }
-            return WindowDrag(id: window.id, start: point, original: frame, group: group,
-                              canResize: edge, canMove: move, dragMember: docking && optionPressed)
+            return WindowDrag(id: window.id, start: point, original: frame, group: group, inGroup: grouped,
+                              canResize: edge, canMove: move, dragMember: dragMerge && optionPressed)
         }
         return nil
     }
 
-    func canDock(docking: Bool, requireOption: Bool, optionPressed: Bool) -> Bool {
-        docking && !followsGroup && (optionPressed || (!requireOption && group.count < 2))
+    func canMerge(dragMerge: Bool, requireOption: Bool, optionPressed: Bool) -> Bool {
+        dragMerge && !followsGroup && (optionPressed || (!requireOption && !inGroup))
     }
 
     // Follow the actual window frame, including app-enforced minimum sizes.
@@ -65,7 +69,7 @@ struct WindowDrag {
         }
         let dx = point.x - start.x, dy = point.y - start.y
         let travel = hypot(dx, dy)
-        // A container has to follow before the window leaves it. Docking waits
+        // A container has to follow before the window leaves it. Merging waits
         // for a deliberate movement.
         let slack: CGFloat = followsGroup ? 3 : 7
         guard !moving, travel > (canResize ? 2 : slack), let now = frame() else { return }
@@ -123,13 +127,12 @@ struct DragForecast {
 final class InputMonitor: NSObject {
     private struct Proposal {
         let display: Display
-        let edge: DockEdge
-        let target: String?
+        let target: String
         let bounds: CGRect
+        let joining: Bool
     }
 
     private unowned let store: MeldStore
-    private let gestures: PointerGestures
     private var handler: Any?
     private var localHandler: Any?
     private var drag: WindowDrag?
@@ -139,13 +142,11 @@ final class InputMonitor: NSObject {
 
     init(store: MeldStore) {
         self.store = store
-        gestures = PointerGestures(store: store)
         super.init()
     }
 
     func start() {
         stop()
-        gestures.startWatching()
         localHandler = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .magnify]) { [weak self] event in
             self?.handle(event)
             return event
@@ -156,7 +157,6 @@ final class InputMonitor: NSObject {
     }
 
     func stop() {
-        gestures.stop()
         if let handler { NSEvent.removeMonitor(handler) }
         if let localHandler { NSEvent.removeMonitor(localHandler) }
         handler = nil
@@ -187,7 +187,7 @@ final class InputMonitor: NSObject {
         case .leftMouseDown:
             clear()
             drag = WindowDrag.begin(at: point, windows: store.windows, plans: Array(store.arrangement.plans.values),
-                                    docking: store.options.docking, optionPressed: event.modifierFlags.contains(.option),
+                                    dragMerge: store.options.dragMerge, optionPressed: event.modifierFlags.contains(.option),
                                     current: store.access.currentFrame)
             guard drag != nil else { return }
             // Native window tracking can swallow drag/up events. Sample only
@@ -234,24 +234,18 @@ final class InputMonitor: NSObject {
             if store.displays.owner(of: candidate.original)?.id != drop.display.id {
                 store.windows = store.access.scan(excluding: store.options.excluded)
             }
-            store.dock(id, edge: drop.edge, target: drop.target, activate: true)
-        } else if candidate.group.count > 1 {
-            // An Option-drag dropped outside a docking zone keeps its group.
+            store.attachWindow(id, to: drop.target, activate: true)
+        } else if candidate.inGroup {
+            // An Option-drag dropped outside any merge target keeps its group.
             guard let actual = store.access.currentFrame(id) else { return }
             if let source = store.displays.owner(of: candidate.original) { store.selected = source.id }
             store.trackNativeResize(id: id, original: candidate.original, actual: actual, finished: true)
-        } else if let screen = store.displays.first(where: {
-            store.desktops[$0.id]?.space.state.ids.contains(id) == true
-        }) {
-            store.selected = screen.id
-            store.detach(id, keepPosition: true)
         }
     }
 
     private func showProposal(_ point: CGPoint, flags: NSEvent.ModifierFlags) {
         if let next = proposal(point, flags: flags) {
-            store.overlays.preview(next.edge.preview(in: next.bounds).insetBy(dx: 6, dy: 6),
-                                   tabs: next.edge == .center)
+            store.overlays.preview(next.bounds.insetBy(dx: 6, dy: 6), joining: next.joining)
         } else {
             store.overlays.hidePreview()
         }
@@ -259,31 +253,22 @@ final class InputMonitor: NSObject {
 
     private func proposal(_ point: CGPoint, flags: NSEvent.ModifierFlags) -> Proposal? {
         guard let current = drag, let display = store.displays.first(where: { $0.frame.contains(point) }),
-              current.canDock(docking: store.options.docking, requireOption: store.options.requireOption,
-                              optionPressed: flags.contains(.option)) else {
+              current.canMerge(dragMerge: store.options.dragMerge, requireOption: store.options.requireOption,
+                               optionPressed: flags.contains(.option)) else {
             drag?.hovering(nil)
             return nil
         }
-        let frame = display.usable
-        let edges: [(DockEdge, CGFloat)] = [(.left, point.x - frame.minX), (.right, frame.maxX - point.x),
-                                           (.top, frame.maxY - point.y), (.bottom, point.y - frame.minY)]
-        if let edge = edges.min(by: { $0.1 < $1.1 }), edge.1 < 20 {
-            drag?.hovering(nil)
-            return Proposal(display: display, edge: edge.0, target: nil, bounds: frame)
-        }
-        guard let other = store.windows.first(where: {
-            $0.onScreen && $0.id != current.id && !current.group.contains($0.id) &&
-                $0.frame.contains(point) && store.displays.owner(of: $0.frame) == display
-        }) else {
-            drag?.hovering(nil)
-            return nil
-        }
-        let zone = DockEdge.region(at: point, in: other.frame, fraction: 0.18)
-        let ready = drag?.hovering(zone == .center ? other.id : nil)
-        if zone == .center && ready != true { return nil }
         let plan = store.arrangement.plans[display.id]
-        let tile = plan?.layout.tiles.first { $0.windows.contains(other.id) }
-        let bounds = tile?.frame ?? (zone == .center ? other.frame : frame)
-        return Proposal(display: display, edge: zone, target: other.id, bounds: bounds)
+        for other in store.windows where other.onScreen && other.id != current.id &&
+            !current.group.contains(other.id) && store.displays.owner(of: other.frame) == display {
+            let existing = plan?.projected.first { $0.windows.contains(other.id) }
+            let bounds = existing?.frame ?? other.frame
+            guard bounds.contains(point) else { continue }
+            let key = existing?.id.uuidString ?? other.id
+            guard drag?.hovering(key) == true else { return nil }
+            return Proposal(display: display, target: other.id, bounds: bounds, joining: existing != nil)
+        }
+        drag?.hovering(nil)
+        return nil
     }
 }

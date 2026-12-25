@@ -73,16 +73,16 @@ final class GroupPanel: NSPanel {
         super.orderOut(sender)
     }
 
-    func sync(_ group: GroupFrame, tile: LayoutTile, on display: Display, store: MeldStore) {
+    func sync(_ group: GroupFrame, item: ProjectedGroup, on display: Display, store: MeldStore) {
         self.store = store
-        self.active = tile.active
+        self.active = item.active
         self.display = display.id
-        self.groupID = tile.id
-        let groupID = tile.id
-        let items = tile.windows.compactMap(store.window)
-        let bounds = display.usable.insetBy(dx: store.options.gap, dy: store.options.gap)
-        let zoom = store.desktops[display.id]?.space.state.zoom == tile.id || group.outer == bounds
-        header.update(items: items, active: tile.active, pair: group.pair, enlarged: zoom)
+        self.groupID = item.id
+        let groupID = item.id
+        let items = item.windows.compactMap(store.window)
+        let bounds = display.usable.insetBy(dx: MeldStore.margin, dy: MeldStore.margin)
+        let zoom = item.zoomed || group.outer == bounds
+        header.update(items: items, active: item.active, pair: group.pair, enlarged: zoom)
         header.select = { [weak store] id in
             store?.selected = display.id
             store?.select(id, activate: true)
@@ -101,11 +101,11 @@ final class GroupPanel: NSPanel {
         }
         header.zoom = { [weak store] in
             store?.selected = display.id
-            store?.focus(tile.active, activate: true)
+            store?.toggleZoom(groupID, activate: true)
         }
-        header.fit = { [weak store] in
+        header.dissolve = { [weak store] in
             store?.selected = display.id
-            store?.fitGroup(groupID)
+            store?.dissolveGroup(groupID)
         }
         header.add = { [weak self] in self?.addWindow() }
         let hold: (Bool) -> Void = { [weak store] held in
@@ -129,11 +129,11 @@ final class GroupPanel: NSPanel {
         }
         shell.bringForward = { [weak store] in
             store?.selected = display.id
-            store?.select(tile.active, activate: true)
+            store?.select(item.active, activate: true)
         }
         place(group, minimum: store.minimum(for: group))
         for panel in [self] + layers { panel.alphaValue = 1 }
-        let visible = group.pair ?? [tile.active]
+        let visible = group.pair ?? [item.active]
         let numbers = visible.compactMap(store.access.number)
         guard !numbers.isEmpty else { orderOut(nil); return }
         settle?.cancel()
@@ -251,7 +251,7 @@ final class GroupPanel: NSPanel {
     private func addWindow() {
         guard let store else { return }
         store.selected = display
-        let members = Set(store.state.layout.windows(in: groupID))
+        let members = Set(store.state.group(id: groupID)?.windows ?? [])
         let menu = NSMenu()
         for window in store.items where !members.contains(window.id) {
             let entry = menu.addItem(withTitle: String(window.label.prefix(60)), action: #selector(attach(_:)), keyEquivalent: "")
@@ -268,7 +268,7 @@ final class GroupPanel: NSPanel {
     @objc private func attach(_ sender: NSMenuItem) {
         guard let store, let id = sender.representedObject as? String, store.access.currentFrame(id) != nil else { return }
         store.selected = display
-        store.dock(id, edge: .center, target: active, activate: true)
+        store.attachWindow(id, to: active, activate: true)
     }
 }
 

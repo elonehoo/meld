@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import MeldCore
 
 extension Color {
     static let iris = Color(nsColor: NSColor(name: nil) { appearance in
@@ -76,85 +75,6 @@ struct AppIcon: View {
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         cache.setObject(icon, forKey: bundle as NSString)
         return icon
-    }
-}
-
-extension Preset {
-    var name: String {
-        switch self {
-        case .grid: return "网格"
-        case .left: return "主窗在左"
-        case .right: return "主窗在右"
-        case .columns: return "左右平铺"
-        case .rows: return "上下平铺"
-        case .tabs: return "标签组"
-        }
-    }
-}
-
-struct Miniature: View {
-    let state: ViewState
-    var gap: CGFloat = 2
-    var apps: [String: String] = [:]
-    var body: some View {
-        GeometryReader { geo in
-            let result = state.layout.render(in: CGRect(origin: .zero, size: geo.size), zoom: state.zoom, hidden: state.outsideFrame, gap: gap)
-            ForEach(result.tiles) { tile in
-                let rect = tile.frame
-                RoundedRectangle(cornerRadius: min(gap, rect.height/4, rect.width/4))
-                    .fill(.foreground.opacity(tile.active == ViewState.desktop ? 0.15 : 0.25))
-                    .overlay {
-                        if let app = apps[tile.active], min(rect.width, rect.height) > 17 {
-                            AppIcon(app: app, size: min(34, min(rect.width, rect.height) * 0.74))
-                        }
-                    }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: gap)
-                            .strokeBorder(.foreground.opacity(0.78), lineWidth: 1.2)
-                    }
-                    .overlay(alignment: .topLeading) {
-                        if tile.windows.count > 1 {
-                            HStack(spacing: 1.5) {
-                                ForEach(tile.windows.prefix(3), id: \.self) { _ in
-                                    RoundedRectangle(cornerRadius: 1).fill(.foreground.opacity(0.85))
-                                        .frame(height: 2.5)
-                                }
-                            }.padding(3)
-                        }
-                    }
-                    .frame(width: rect.width, height: rect.height)
-                    .position(x: rect.midX, y: geo.size.height - rect.midY)
-            }
-        }
-    }
-}
-
-struct PresetButton: View {
-    let preset: Preset
-    let selected: Bool
-    var action: () -> Void
-    @State private var hovered = false
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                let count = preset == .grid ? 4 : (preset == .left || preset == .right ? 3 : 2)
-                Miniature(state: ViewState(layout: preset.make((0..<count).map(String.init))))
-                    .frame(width: 35, height: 23)
-                    .foregroundStyle(selected || hovered ? Color.iris : .secondary)
-                Text(preset.name).font(.system(size: 12, weight: selected ? .medium : .regular))
-                    .foregroundStyle(selected ? Color.iris : .primary)
-            }
-            .frame(maxWidth: .infinity).frame(height: 74)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-                shape.fill(selected ? Color.iris.opacity(0.09) : Color.primary.opacity(hovered ? 0.06 : 0.02))
-                shape.strokeBorder(selected ? Color.iris.opacity(0.82) : Color.primary.opacity(scheme == .dark ? 0.14 : 0.09),
-                                   lineWidth: selected ? 1.5 : 1)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).onHover { hovered = $0 }
     }
 }
 

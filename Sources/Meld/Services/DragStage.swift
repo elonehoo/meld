@@ -53,15 +53,15 @@ final class DragStage {
     func prepare(_ ids: Set<UUID>) {
         var targets = [WindowCapture.Target]()
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        for tile in base.layout.tiles where ids.contains(tile.id) && cards[tile.id] == nil {
-            let group = base.groups[tile.id]
-            let windows = (group?.pair ?? [tile.active]).filter { $0 != following }.compactMap(store.window)
+        for item in base.projected where ids.contains(item.id) && cards[item.id] == nil {
+            let group = base.groups[item.id]
+            let windows = (group?.pair ?? [item.active]).filter { $0 != following }.compactMap(store.window)
             let focused = windows.first { $0.id == store.focused && $0.pid == front }?.id
-            let card = StageCard(windows: windows, focused: focused, panel: group == nil ? nil : store.overlays.groups[tile.id])
+            let card = StageCard(windows: windows, focused: focused, panel: group == nil ? nil : store.overlays.groups[item.id])
             card.alphaValue = 0
-            cards[tile.id] = card
+            cards[item.id] = card
             board.addSubview(card)
-            card.place(tile.frame, group: group, origin: display.frame.origin)
+            card.place(item.frame, group: group, origin: display.frame.origin)
             targets += windows.compactMap { store.captureTarget($0.id) }
         }
         appear()
@@ -88,8 +88,7 @@ final class DragStage {
         if let following { self.following = following }
         let fresh = plan.changed(since: base).filter { id in
             guard cards[id]?.state ?? .resting == .resting else { return false }
-            // A plain window that is moved by its own app needs no stand-in.
-            return base.groups[id] != nil || base.layout.tiles.first { $0.id == id }?.active != self.following
+            return base.groups[id] != nil || base.projected.first { $0.id == id }?.active != self.following
         }
         if !fresh.isEmpty {
             prepare(fresh)
@@ -133,8 +132,8 @@ final class DragStage {
         if let following, let number = store.access.number(for: following) {
             panel.level = .normal
             panel.order(.below, relativeTo: Int(number))
-        } else if store.controlVisible, let tile = base.layout.tiles.first(where: { cards[$0.id] != nil }),
-                  let number = store.overlays.groups[tile.id]?.frontNumber ?? store.access.number(for: tile.active).map(Int.init) {
+        } else if store.controlVisible, let item = base.projected.first(where: { cards[$0.id] != nil }),
+                  let number = store.overlays.groups[item.id]?.frontNumber ?? store.access.number(for: item.active).map(Int.init) {
             // The miniature is being dragged. Don't cover the panel it is in.
             panel.level = .normal
             panel.order(.above, relativeTo: number)
@@ -150,8 +149,8 @@ final class DragStage {
 
     private func sendAway(_ ids: Set<UUID>) -> [String: CGRect] {
         var frames = [String: CGRect]()
-        for tile in base.layout.tiles where ids.contains(tile.id) {
-            for id in tile.windows where id != following { frames[id] = base.targets[id] }
+        for item in base.projected where ids.contains(item.id) {
+            for id in item.windows where id != following { frames[id] = base.targets[id] }
         }
         store.arrangement.sendAway(frames, from: display, displays: store.displays)
         return frames
@@ -185,9 +184,9 @@ final class DragStage {
         guard !ended else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for tile in latest.layout.tiles {
-            guard let card = cards[tile.id], card.state == .open else { continue }
-            card.place(tile.frame, group: latest.groups[tile.id], origin: display.frame.origin)
+        for item in latest.projected {
+            guard let card = cards[item.id], card.state == .open else { continue }
+            card.place(item.frame, group: latest.groups[item.id], origin: display.frame.origin)
         }
         CATransaction.commit()
     }
@@ -226,8 +225,8 @@ final class DragStage {
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             context.allowsImplicitAnimation = true
             // An app with a minimum size can leave its group larger than asked.
-            for tile in plan?.layout.tiles ?? [] {
-                cards[tile.id]?.place(tile.frame, group: plan?.groups[tile.id], origin: display.frame.origin)
+            for item in plan?.projected ?? [] {
+                cards[item.id]?.place(item.frame, group: plan?.groups[item.id], origin: display.frame.origin)
             }
             board.animator().alphaValue = 0
         }, completionHandler: { [panel] in panel.orderOut(nil) })
@@ -532,12 +531,11 @@ final class StagePane: NSView {
 }
 
 extension Plan {
-    /// Tiles with a window whose container or panes have another frame in `base`.
+    /// Groups whose container or panes have another frame in `base`.
     func changed(since base: Plan) -> Set<UUID> {
-        Set(base.layout.tiles.compactMap { tile in
-            guard tile.active != ViewState.desktop,
-                  let now = layout.tiles.first(where: { $0.id == tile.id }) else { return nil }
-            return now.frame != tile.frame || groups[tile.id]?.panes != base.groups[tile.id]?.panes ? tile.id : nil
+        Set(base.projected.compactMap { item in
+            guard let now = projected.first(where: { $0.id == item.id }) else { return nil }
+            return now.frame != item.frame || groups[item.id]?.panes != base.groups[item.id]?.panes ? item.id : nil
         })
     }
 }

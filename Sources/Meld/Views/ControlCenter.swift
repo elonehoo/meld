@@ -3,7 +3,6 @@ import MeldCore
 
 struct ControlCenter: View {
     @Bindable var store: MeldStore
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 0) {
@@ -14,20 +13,13 @@ struct ControlCenter: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
                     Text(store.page.rawValue).font(.system(size: 22, weight: .semibold))
-                    if store.page == .layout || store.page == .saved {
+                    if store.page == .groups {
                         displayPicker
                     }
                     Spacer()
-                    if store.page == .layout {
-                        HistoryButtons(store: store)
+                    if store.page == .groups {
                         Button {
-                            showSave.toggle()
-                        } label: {
-                            Label("保存视图", systemImage: "bookmark")
-                        }
-                        .buttonStyle(CapsuleAction()).disabled(store.managed.isEmpty)
-                        .popover(isPresented: $showSave) { SaveMenu(store: store, showing: $showSave) }
-                        Button {
+                            store.mergeSeed = nil
                             store.showingMerge = true
                         } label: {
                             Label("合并窗口", systemImage: "square.on.square")
@@ -37,9 +29,7 @@ struct ControlCenter: View {
                 .frame(height: 76)
                 Group {
                     switch store.page {
-                    case .layout: LayoutPage(store: store)
-                    case .saved: SavedPage(store: store)
-                    case .keys: KeysPage(store: store)
+                    case .groups: GroupsPage(store: store)
                     case .preferences: PreferencesPage(store: store)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -48,10 +38,11 @@ struct ControlCenter: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .ignoresSafeArea()
-        .frame(minWidth: 865, minHeight: 622)
+        .frame(minWidth: 820, minHeight: 560)
         .tint(.iris)
         .sheet(isPresented: $store.showingGuide) { Guide(store: store) }
         .sheet(isPresented: $store.showingMerge, onDismiss: {
+            store.mergeSeed = nil
             guard let first = mergedWindow else { return }
             mergedWindow = nil
             store.dismissControl()
@@ -69,8 +60,8 @@ struct ControlCenter: View {
         }
     }
 
-    @State private var showSave = false
     @State private var mergedWindow: String?
+
     @ViewBuilder private var displayPicker: some View {
         if !store.authorized {
             Text("仅演示").font(.system(size: 11, weight: .medium))
@@ -95,6 +86,7 @@ struct ControlCenter: View {
 private struct MenuRail: View {
     let store: MeldStore
     @State private var hover: Page?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
@@ -147,18 +139,7 @@ private struct MenuRail: View {
     }
 }
 
-private struct HistoryButtons: View {
-    let store: MeldStore
-    var body: some View {
-        HStack(spacing: 1) {
-            IconButton(name: "chevron.left", help: "后退") { store.perform(.back) }.disabled(!store.space.canGoBack)
-            IconButton(name: "chevron.right", help: "前进") { store.perform(.forward) }.disabled(!store.space.canGoForward)
-        }
-        .foregroundStyle(.secondary)
-    }
-}
-
-private struct LayoutPage: View {
+private struct GroupsPage: View {
     let store: MeldStore
 
     var body: some View {
@@ -166,62 +147,52 @@ private struct LayoutPage: View {
             DesktopView(store: store)
             HStack(spacing: 6) {
                 Image(systemName: store.limits.isEmpty ? "cursorarrow.motionlines" : "exclamationmark.triangle")
-                Text(store.limits.isEmpty ? "拖动外框调整大小，双击顶部放大或还原" : "部分 App 有最小尺寸，请放大外框或切回标签")
+                Text(store.limits.isEmpty ? "拖动外框移动或调整大小，右上角可切换并排显示，拖动窗口悬停在另一窗口上即可合并" :
+                        "部分 App 有最小尺寸，请放大外框或切回标签")
                     .lineLimit(1)
                 Spacer()
-                if store.state.zoom != nil || store.state.selection != nil {
-                    Button("显示全部") { store.perform(.everything) }.foregroundStyle(Color.iris)
-                } else if !store.authorized {
+                if !store.authorized {
                     Button {
-                        store.desktop.space.change { $0 = Desktop.example.space.state }
+                        store.desktop.state = Desktop.example.state
                         store.focused = store.visibleIDs.first
                     } label: { Label("重置演示", systemImage: "arrow.counterclockwise") }
                 } else {
-                    Button("全部浮动") { store.perform(.floatAll) }.disabled(store.managed.isEmpty)
+                    Button("解散全部") { store.dissolveAll() }.disabled(store.visibleGroups.isEmpty)
                 }
             }
             .foregroundStyle(.secondary).font(.system(size: 12)).buttonStyle(.plain).padding(.top, 11)
-            HStack {
-                Text(store.authorized ? "快速布局" : "试用布局").font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Text(store.authorized ? "\(store.items.count) 个窗口" : "仅影响上方示例，不会移动桌面窗口")
-                    .foregroundStyle(.secondary).font(.system(size: 12))
-            }
-            .padding(.bottom, 12).padding(.top, 23)
-            HStack(spacing: 10) {
-                ForEach(Preset.allCases, id: \.self) { preset in
-                    PresetButton(preset: preset, selected: store.state.preset == preset) {
-                        if preset == .tabs { store.showingMerge = true }
-                        else { store.arrange(preset) }
-                    }.disabled(store.items.isEmpty && preset != .tabs)
-                    .help(preset == .tabs ? "选择要合并的窗口" :
-                            (store.authorized ? "排列当前显示器的所有可用窗口" : "试用演示窗口布局"))
-                }
-            }
             if !store.authorized {
-                PermissionRow().padding(.top, 21)
+                PermissionRow().padding(.top, 18)
             } else {
                 HStack(spacing: 12) {
                     Text("窗口").fontWeight(.medium)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(store.items) { item in
-                                let arranged = store.managed.contains(item.id)
+                                let grouped = store.managed.contains(item.id)
                                 Button {
-                                    if arranged { store.detach(item.id) } else { store.dock(item.id, edge: .right) }
+                                    if grouped {
+                                        store.detach(item.id)
+                                    } else if let target = store.activeGroupTarget {
+                                        store.attachWindow(item.id, to: target)
+                                    } else {
+                                        store.openMerge(preselecting: item.id)
+                                    }
                                 } label: {
                                     HStack(spacing: 4) {
                                         AppIcon(app: item.bundleID, size: 22)
                                         Text(item.appName).lineLimit(1)
-                                        Image(systemName: arranged ? "minus" : "plus").font(.caption)
+                                        Image(systemName: grouped ? "minus" : "plus").font(.caption)
                                     }
                                     .padding(.horizontal, 9).padding(.vertical, 4)
-                                    .background(.primary.opacity(0.055), in: Capsule())
-                                }.buttonStyle(.plain).help((arranged ? "移出布局 · " : "加入布局 · ") + item.label)
+                                    .background(grouped ? Color.iris.opacity(0.11) : .primary.opacity(0.055), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help((grouped ? "移出窗口组 · " : (store.activeGroupTarget != nil ? "加入当前窗口组 · " : "选择窗口合并 · ")) + item.label)
                             }
                         }
                     }.frame(height: 40)
-                    IconButton(name: "arrow.clockwise", help: "刷新窗口并重新应用布局") {
+                    IconButton(name: "arrow.clockwise", help: "刷新窗口列表") {
                         store.refresh()
                         store.commit(force: true)
                     }
@@ -245,30 +216,5 @@ struct PermissionRow: View {
             }.buttonStyle(CapsuleAction(primary: true))
         }.padding(.horizontal, 16).frame(height: 68)
             .background(Color.iris.opacity(0.075), in: RoundedRectangle(cornerRadius: 13))
-    }
-}
-
-private struct SaveMenu: View {
-    let store: MeldStore
-    @Binding var showing: Bool
-    var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Text("保存当前视图").font(.headline)
-            ForEach(1...9, id: \.self) { n in
-                let saved = store.space.views[n]
-                Button {
-                    store.save(n)
-                    showing = false
-                } label: {
-                    HStack {
-                        Text("\(n)").font(.body.monospacedDigit().weight(.medium)).frame(width: 22, height: 21)
-                            .background(.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 5))
-                        Text(saved?.name ?? "未使用").lineLimit(1)
-                        Spacer()
-                        Text(saved == nil ? "保存" : "覆盖").font(.caption).foregroundStyle(.secondary)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-        }.padding(16).frame(width: 220)
     }
 }

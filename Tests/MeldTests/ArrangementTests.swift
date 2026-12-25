@@ -42,16 +42,18 @@ final class ArrangementTests: XCTestCase {
     private let initial = [
         "a": CGRect(x: 20, y: 100, width: 300, height: 400),
         "b": CGRect(x: 100, y: 300, width: 500, height: 400),
-        "c": CGRect(x: -800, y: 50, width: 440, height: 300)
+        "c": CGRect(x: -800, y: 50, width: 440, height: 300),
+        "d": CGRect(x: -500, y: 120, width: 440, height: 300)
     ]
 
     @MainActor func testRealFramePlanAndNonDestructiveTabSwitch() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        var state = GroupState()
+        state.merge(["a", "b"])
         let visible: Set<String> = ["a", "b"]
         func apply(_ activate: String? = nil) {
-            manager.apply(state, on: main, displays: [main], visible: visible, gap: 10, activate: activate)
+            manager.apply(state, on: main, displays: [main], visible: visible, inset: 10, activate: activate)
         }
         apply()
         let plan = try XCTUnwrap(manager.plans[main.id])
@@ -59,7 +61,7 @@ final class ArrangementTests: XCTestCase {
         XCTAssertEqual(driver.frames["a"], CGRect(x: 10, y: 10, width: 1420, height: 792))
         XCTAssertEqual(driver.frames["a"], driver.frames["b"])
         XCTAssertEqual(driver.front, "a")
-        state.layout.select("b")
+        state.select("b")
         apply("b")
         XCTAssertEqual(driver.front, "b")
         XCTAssertEqual(driver.activated, ["b"])
@@ -67,35 +69,34 @@ final class ArrangementTests: XCTestCase {
         state.remove("a")
         apply()
         XCTAssertEqual(driver.frames["a"], initial["a"])
-        XCTAssertEqual(driver.frames["b"]?.height, 830)
+        XCTAssertEqual(driver.frames["b"], initial["b"])
         manager.restoreAll(displays: [main, side])
         XCTAssertEqual(initial, driver.frames)
     }
 
-    @MainActor func testMinimizedAndFocusedWindowsReturnWithoutOverwritingOriginals() async {
+    @MainActor func testMinimizedAndZoomedGroupReturnWithoutOverwritingOriginals() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        var state = ViewState(layout: Preset.columns.make(["a", "b"]))
+        var state = GroupState()
+        let canvas = main.usable.insetBy(dx: 10, dy: 10)
+        let placed = CGRect(x: 120, y: 140, width: 880, height: 560)
+        let id = try XCTUnwrap(state.merge(["a", "b"], frame: placed, in: canvas))
         func apply(_ ids: Set<String>) {
-            manager.apply(state, on: main, displays: [main], visible: ids, gap: 10)
+            manager.apply(state, on: main, displays: [main], visible: ids, inset: 10)
         }
         apply(["a", "b"])
-        let layout = driver.frames
+        let grouped = driver.frames
+        XCTAssertEqual(driver.frames["a"]?.width, 880)
         apply(["b"])
-        XCTAssertEqual(driver.frames["a"], layout["a"])
-        XCTAssertEqual(driver.frames["b"]?.width, 1420)
+        XCTAssertEqual(driver.frames["b"], grouped["b"])
         apply(["a", "b"])
-        XCTAssertEqual(driver.frames, layout)
-        state.zoom = state.layout.node(for: "a")
+        XCTAssertEqual(driver.frames, grouped)
+        state.editGroup(id) { $0.zoomed = true }
         apply(["a", "b"])
         XCTAssertEqual(driver.frames["a"]?.width, 1420)
-        XCTAssertEqual(driver.front, "a")
-        state.zoom = nil
+        state.editGroup(id) { $0.zoomed = false }
         apply(["a", "b"])
-        XCTAssertEqual(driver.frames, layout)
-        state.frame(["a"])
-        apply(["b"])
-        XCTAssertEqual(driver.frames["b"]?.width, 1420)
+        XCTAssertEqual(driver.frames, grouped)
         manager.restoreAll(displays: [main])
         XCTAssertEqual(initial, driver.frames)
     }
@@ -103,10 +104,11 @@ final class ArrangementTests: XCTestCase {
     @MainActor func testFailedTabPlacementRetriesOnlyThatWindow() async {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        let state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        var state = GroupState()
+        state.merge(["a", "b"])
         driver.refuse = ["b"]
         func update() -> Set<String> {
-            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10)
+            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], inset: 10)
         }
         XCTAssertEqual(update(), ["b"])
         driver.refuse = []
@@ -118,9 +120,9 @@ final class ArrangementTests: XCTestCase {
     @MainActor func testWindowsLeaveAndReturnOnceHoweverLongTheDrag() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
-        let id = try XCTUnwrap(state.layout.rootID)
-        func apply() { manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10) }
+        var state = GroupState()
+        let id = try XCTUnwrap(state.merge(["a", "b"]))
+        func apply() { manager.apply(state, on: main, displays: [main], visible: ["a", "b"], inset: 10) }
         apply()
         let start = try XCTUnwrap(manager.plans[main.id]).targets
         // An unmanaged window has no original frame to return to.
@@ -132,7 +134,7 @@ final class ArrangementTests: XCTestCase {
         for x in 1...50 {
             state.editGroup(id) { $0.place(CGRect(x: 50 + x, y: 120, width: 860, height: 560),
                                           in: main.usable.insetBy(dx: 10, dy: 10)) }
-            manager.preview(state, on: main, visible: ["a", "b"], gap: 10)
+            manager.preview(state, on: main, visible: ["a", "b"], inset: 10)
         }
         XCTAssertEqual(driver.frames, waiting)
         XCTAssertEqual(driver.sent.count, 1)
@@ -152,9 +154,10 @@ final class ArrangementTests: XCTestCase {
     @MainActor func testBusyAppIsBroughtBackWhenItAnswersAgain() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        let state = ViewState(layout: Preset.columns.make(["a", "b"]))
+        var state = GroupState()
+        state.merge(["a", "b"])
         func apply() -> Set<String> {
-            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10)
+            manager.apply(state, on: main, displays: [main], visible: ["a", "b"], inset: 10)
         }
         XCTAssertTrue(apply().isEmpty)
         let targets = try XCTUnwrap(manager.plans[main.id]).targets
@@ -172,19 +175,18 @@ final class ArrangementTests: XCTestCase {
     @MainActor func testTabReactivatedAfterChangingHeightGetsNewFrame() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        var state = ViewState(layout: Preset.tabs.make(["a", "b"]))
+        var state = GroupState()
         let display = Display(id: "4k", name: "4K", frame: CGRect(x: 0, y: 0, width: 3840, height: 2160),
                               usable: CGRect(x: 0, y: 0, width: 3840, height: 2160))
-        let node = try XCTUnwrap(state.layout.rootID)
         let outer = CGRect(x: 2071, y: 10, width: 1759, height: 2140)
-        state.editGroup(node) { $0.place(outer, in: display.usable.insetBy(dx: 10, dy: 10)) }
-        func apply() { manager.apply(state, on: display, displays: [display], visible: ["a","b"], gap: 10) }
+        let node = try XCTUnwrap(state.merge(["a", "b"], frame: outer, in: display.usable.insetBy(dx: 10, dy: 10)))
+        func apply() { manager.apply(state, on: display, displays: [display], visible: ["a", "b"], inset: 10) }
         apply()
         let expected = CGRect(x: 2071, y: 10, width: 1759, height: 2102)
         let actual = CGRect(x: 2071, y: 10, width: 1759, height: 2118)
         XCTAssertEqual(driver.frames["a"], expected)
         driver.frames["b"] = actual
-        state.layout.select("b")
+        state.select("b")
         apply()
         XCTAssertEqual(driver.frames["b"], expected)
         driver.frames["b"] = actual
@@ -200,9 +202,9 @@ final class ArrangementTests: XCTestCase {
     @MainActor func testStableWindowConstraintDoesNotCauseRepeatedWrites() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        let state = ViewState(layout: Preset.tabs.make(["a", "b"]))
-        let node = try XCTUnwrap(state.layout.rootID)
-        manager.apply(state, on: main, displays: [main], visible: ["a","b"], gap: 10)
+        var state = GroupState()
+        let node = try XCTUnwrap(state.merge(["a", "b"]))
+        manager.apply(state, on: main, displays: [main], visible: ["a", "b"], inset: 10)
         driver.frames["a"]?.size.height += 16
         driver.refuse.insert("a")
         for _ in 0..<8 { XCTAssertTrue(manager.protectHeader(node, on: main.id)) }
@@ -214,10 +216,10 @@ final class ArrangementTests: XCTestCase {
     @MainActor func testGroupFitsTheActualBottomLimitWhilePreservingBothTitleBars() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        let state = ViewState(layout: Preset.tabs.make(["a", "b"]))
-        let node = try XCTUnwrap(state.layout.rootID)
+        var state = GroupState()
+        let node = try XCTUnwrap(state.merge(["a", "b"]))
         driver.minimumY["a"] = 32
-        func apply() { manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10) }
+        func apply() { manager.apply(state, on: main, displays: [main], visible: ["a", "b"], inset: 10) }
         apply()
         let group = try XCTUnwrap(manager.plans[main.id]?.groups[node])
         XCTAssertTrue(manager.protectHeader(node, on: main.id))
@@ -238,8 +240,9 @@ final class ArrangementTests: XCTestCase {
     @MainActor func testDisconnectedDisplaysDoNotLoseWindows() async {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
-        let state = ViewState(layout: Preset.columns.make(["c"]))
-        manager.apply(state, on: side, displays: [main, side], visible: ["c"], gap: 8)
+        var state = GroupState()
+        state.merge(["c", "d"])
+        manager.apply(state, on: side, displays: [main, side], visible: ["c", "d"], inset: 8)
         XCTAssertEqual(driver.frames["c"]?.minX, -1192)
         XCTAssertEqual(driver.frames["a"], initial["a"])
         manager.restoreAll(displays: [main])
@@ -248,48 +251,70 @@ final class ArrangementTests: XCTestCase {
         XCTAssertEqual([main, side].owner(of: initial["c"]!), side)
     }
 
-    @MainActor func testFailedWindowReportedAndNeighboursStillArranged() async {
+    @MainActor func testFailedWindowReportedAndCompanionStillArranged() async {
         let driver = Driver(initial)
         driver.refuse = ["b"]
         let manager = Arrangement(driver)
-        let state = ViewState(layout: Preset.grid.make(["a", "b"]))
-        let issues = manager.apply(state, on: main, displays: [main], visible: ["a", "b"], gap: 10)
+        var state = GroupState()
+        state.merge(["a", "b"])
+        let issues = manager.apply(state, on: main, displays: [main], visible: ["a", "b"], inset: 10)
         XCTAssertEqual(issues, ["b"])
         XCTAssertEqual(driver.frames["b"], initial["b"])
         XCTAssertNotEqual(driver.frames["a"], initial["a"])
     }
 
-    @MainActor func testControlCenterDragSaveUndoAndURL() async throws {
+    @MainActor func testDemoStoreGroupAttachSplitZoomAndDissolve() async throws {
         let store = MeldStore()
         let windows = store.visibleIDs
-        store.arrange(.grid)
-        let grid = store.state
-        store.dock(windows[0], edge: .center, target: windows[1])
-        XCTAssertEqual(store.state.layout.node(for: windows[0]), store.state.layout.node(for: windows[1]))
-        store.perform(.nextTab)
-        XCTAssertEqual(store.focused, windows[1])
-        store.perform(.back)
-        XCTAssertEqual(store.state, grid)
-        store.perform(.forward)
-        let projection = store.state.layout.render(in: main.usable)
-        let first = try XCTUnwrap(projection.tiles.first { $0.active == windows[1] })
-        store.frame(first.frame, projection: projection, activate: false)
-        XCTAssertEqual(store.state.selection, Set(windows.prefix(2)))
-        let snapshot = store.state
-        store.external(MeldCommand(url: URL(string: "meld://save-view?n=3")!)!)
-        store.perform(.floatAll)
+        XCTAssertEqual(store.state.groups.count, 1)
+        let groupID = try XCTUnwrap(store.state.groups.first?.id)
+        store.attachWindow(windows[3], to: windows[0])
+        XCTAssertEqual(store.state.group(id: groupID)?.windows.count, 4)
+        store.switchTab(step: 1, in: groupID, activate: false)
+        XCTAssertEqual(store.focused, windows[0])
+        store.toggleSplit(groupID)
+        XCTAssertNotNil(store.state.group(id: groupID)?.split)
+        store.toggleZoom(groupID, activate: false)
+        XCTAssertEqual(store.state.group(id: groupID)?.zoomed, true)
+        store.toggleZoom(groupID, activate: false)
+        XCTAssertEqual(store.state.group(id: groupID)?.zoomed, false)
+        store.dissolveAll()
         XCTAssertTrue(store.managed.isEmpty)
-        store.external(MeldCommand(url: URL(string: "meld://view?n=3")!)!)
-        XCTAssertEqual(store.state, snapshot)
-        store.perform(.everything)
-        XCTAssertNil(store.state.selection)
-        let seam = try XCTUnwrap(store.state.layout.render(in: main.usable).seams.first)
-        let before = store.state
-        store.resize(seam.id, ratio: 0.4, finished: false)
-        store.resize(seam.id, ratio: 0.3, finished: false)
-        store.resize(seam.id, ratio: 0.25, finished: true)
-        store.perform(.back)
-        XCTAssertEqual(store.state, before)
+        store.mergeDemoWindows()
+        XCTAssertEqual(store.managed.count, 4)
+    }
+
+    @MainActor func testVisibleGroupsAndDissolveAllStayIsolatedPerSpace() throws {
+        let suite = "com.elonehoo.Meld.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MeldStore(defaults: defaults)
+        func win(_ id: String) -> ManagedWindow {
+            ManagedWindow(id: id, pid: 1, bundleID: "com.example.\(id)", appName: id, title: id,
+                          frame: main.usable, minimized: false, onScreen: true)
+        }
+        store.desktop.state.clear()
+        let space1Group = try XCTUnwrap(store.desktop.state.merge(["s1-a", "s1-b"]))
+        let space2Group = try XCTUnwrap(store.desktop.state.merge(["s2-a", "s2-b"]))
+
+        // Simulate Space 2 being active (only Space 2 windows are on screen).
+        store.windows = [win("s2-a"), win("s2-b"), win("s2-float")]
+        store.focused = nil
+        XCTAssertEqual(store.visibleGroups.map(\.id), [space2Group])
+        XCTAssertEqual(store.activeGroup?.id, space2Group)
+        XCTAssertEqual(store.activeGroupTarget, "s2-a")
+
+        // Dissolving all on Space 2 leaves Space 1's group intact.
+        store.dissolveAll()
+        XCTAssertTrue(store.visibleGroups.isEmpty)
+        XCTAssertNil(store.activeGroup)
+        XCTAssertNil(store.activeGroupTarget)
+        XCTAssertEqual(store.state.groups.map(\.id), [space1Group])
+
+        // Switching back to Space 1 shows Space 1's group intact.
+        store.windows = [win("s1-a"), win("s1-b")]
+        XCTAssertEqual(store.visibleGroups.map(\.id), [space1Group])
+        XCTAssertEqual(store.activeGroup?.id, space1Group)
     }
 
     func testRestorationRequiresAnUnambiguousMatchWithoutStoringTitles() throws {
@@ -298,18 +323,16 @@ final class ArrangementTests: XCTestCase {
                           frame: main.usable, minimized: false, onScreen: true)
         }
         var saved = Desktop()
-        saved.space.change { $0 = ViewState(layout: Preset.grid.make(["first"])) }
-        saved.space.save(4)
-        saved.remember([item("first", "private-test-title")])
+        saved.state.merge(["first", "second"])
+        saved.remember([item("first", "private-test-title"), item("second", "second-title")])
         let data = try JSONEncoder().encode(saved)
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private-test-title"))
         var copy = try JSONDecoder().decode(Desktop.self, from: data)
-        copy.reconnect([item("new", "different")])
-        XCTAssertEqual(copy.space.state.ids, ["first"])
-        copy.reconnect([item("new", "private-test-title"), item("other", "private-test-title")])
-        XCTAssertEqual(copy.space.state.ids, ["first"])
-        copy.reconnect([item("new", "private-test-title")])
-        XCTAssertEqual(copy.space.state.ids, ["new"])
-        XCTAssertEqual(copy.space.views[4]?.state.ids, ["new"])
+        copy.reconnect([item("new", "different"), item("second", "second-title")])
+        XCTAssertEqual(copy.state.ids, ["first", "second"])
+        copy.reconnect([item("new", "private-test-title"), item("other", "private-test-title"), item("second", "second-title")])
+        XCTAssertEqual(copy.state.ids, ["first", "second"])
+        copy.reconnect([item("new", "private-test-title"), item("second", "second-title")])
+        XCTAssertEqual(copy.state.ids, ["new", "second"])
     }
 }

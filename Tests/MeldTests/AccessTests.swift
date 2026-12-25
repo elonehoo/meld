@@ -31,29 +31,6 @@ final class AccessTests: XCTestCase {
         XCTAssertFalse(WindowGeometry.valid(CGRect(x: 100, y: 10, width: CGFloat.infinity, height: 400)))
     }
 
-    func testTitleBandExcludesButtonsResizeEdgesAndEmptyContent() {
-        let window = CGRect(x: -810, y: -560, width: 800, height: 500)
-        let close = CGRect(x: -802, y: -552, width: 16, height: 16)
-        let zoom = close.offsetBy(dx: 46, dy: 0)
-        func accepts(_ dx: CGFloat, _ dy: CGFloat) -> Bool {
-            WindowGeometry.inTitleBand(CGPoint(x: window.minX + dx, y: window.minY + dy),
-                                       window: window, close: close, zoom: zoom)
-        }
-        XCTAssertTrue(accepts(240, 16))
-        for x in [16, 39, 62, 74, 795] { XCTAssertFalse(accepts(CGFloat(x), 16)) }
-        for y in [-4, 1, 31, 90] { XCTAssertFalse(accepts(240, CGFloat(y))) }
-    }
-
-    func testTitleBandRequiresAlignedStandardWindowControls() {
-        let close = CGRect(x: bounds.minX + 18, y: bounds.minY + 18, width: 16, height: 16)
-        let zoom = close.offsetBy(dx: 46, dy: 0)
-        let point = CGPoint(x: bounds.midX, y: close.midY)
-        XCTAssertTrue(WindowGeometry.inTitleBand(point, window: bounds, close: close, zoom: zoom))
-        XCTAssertFalse(WindowGeometry.inTitleBand(point, window: bounds, close: zoom, zoom: close))
-        XCTAssertFalse(WindowGeometry.inTitleBand(point, window: bounds, close: close, zoom: zoom.offsetBy(dx: 0, dy: 10)))
-        XCTAssertFalse(WindowGeometry.inTitleBand(point, window: bounds, close: .zero, zoom: zoom))
-    }
-
     private let bounds = CGRect(x: 120, y: 44, width: 900, height: 580)
 
     private func row(_ number: CGWindowID, pid: pid_t = 321, layer: Int = 0, alpha: Double = 1) -> [String: Any] {

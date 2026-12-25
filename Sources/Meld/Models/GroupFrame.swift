@@ -42,26 +42,26 @@ struct GroupFrame: Equatable {
             frame.maxX > strip.minX && frame.minX < strip.maxX
     }
 
-    init(tile: LayoutTile, group: WindowGroup?) {
-        let outer = tile.frame
+    init(group: ProjectedGroup) {
+        let outer = group.frame
         self.outer = outer
         let content = Self.content(in: outer)
         strip = CGRect(x: outer.minX, y: content.maxY, width: outer.width, height: Self.header)
         self.content = content
-        let pair = group?.visiblePair(in: tile)
+        let pair = group.pair
         self.pair = pair
         var frames = [String: CGRect]()
         if let pair {
             let available = content.width - Self.gutter
-            let ratio = min(0.85, max(0.15, group?.split ?? 0.5))
+            let ratio = min(0.85, max(0.15, group.split ?? 0.5))
             let offset = (ratio * available).rounded()
             let (left, remaining) = content.divided(atDistance: offset, from: .minXEdge)
             let (center, right) = remaining.divided(atDistance: Self.gutter, from: .minXEdge)
             divider = center
-            for id in tile.windows { frames[id] = id == pair[0] ? left : right }
+            for id in group.windows { frames[id] = id == pair[0] ? left : right }
         } else {
             divider = nil
-            for id in tile.windows { frames[id] = content }
+            for id in group.windows { frames[id] = content }
         }
         panes = frames
     }

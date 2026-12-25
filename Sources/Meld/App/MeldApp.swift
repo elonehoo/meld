@@ -1,13 +1,11 @@
 import AppKit
 import SwiftUI
-import MeldCore
 
 @main @MainActor
 final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let store = MeldStore()
     private var menu: StatusMenu?
     private var control: NSWindow?
-    private var pending = [MeldCommand]()
     private var termination: DispatchSourceSignal?
 
     static func main() {
@@ -31,19 +29,7 @@ final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu = StatusMenu(store)
         NSApp.mainMenu = StatusMenu.mainMenu()
         store.start()
-        if pending.isEmpty {
-            show()
-        } else {
-            pending.forEach { store.external($0) }
-            pending = []
-        }
-    }
-
-    func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            guard let command = MeldCommand(url: url) else { continue }
-            if menu == nil { pending.append(command) } else { store.external(command) }
-        }
+        show()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -53,7 +39,7 @@ final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func show() {
         if control == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 952, height: 680),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.title = "Meld"
@@ -61,7 +47,7 @@ final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
-            window.minSize = NSSize(width: 865, height: 622)
+            window.minSize = NSSize(width: 820, height: 560)
             window.delegate = self
             let content = NSHostingView(rootView: ControlCenter(store: store))
             content.sizingOptions = [.minSize]

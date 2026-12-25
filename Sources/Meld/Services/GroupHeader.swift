@@ -9,7 +9,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     var reorder: ((String, String) -> Void)?
     var toggleSplit: (() -> Void)?
     var zoom: (() -> Void)?
-    var fit: (() -> Void)?
+    var dissolve: (() -> Void)?
     var add: (() -> Void)?
     var move: ((CGPoint, Bool) -> Void)?
     /// The handle is held, which may become a drag, or was let go without one.
@@ -506,7 +506,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         _ = entry(label(.plus), #selector(addWindow))
         _ = entry(label(.split), #selector(splitWindows))
         _ = entry(label(.zoom), #selector(zoomWindows))
-        _ = entry("放回平铺", #selector(fitWindows))
+        _ = entry("解散窗口组", #selector(dissolveGroup))
         if let app = items.first(where: { $0.id == id }) {
             _ = entry("移出「\(app.appName.prefix(22))」", #selector(removeWindow), id: id)
         }
@@ -530,7 +530,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     @objc private func addWindow() { add?() }
     @objc private func splitWindows() { toggleSplit?() }
     @objc private func zoomWindows() { zoom?() }
-    @objc private func fitWindows() { fit?() }
+    @objc private func dissolveGroup() { dissolve?() }
 }
 
 /// A copy of the strip for the drag stage, with its current highlight. Drawing

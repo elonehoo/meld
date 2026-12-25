@@ -30,27 +30,22 @@ final class StageTests: XCTestCase {
         }
     }
 
-    func testOnlyTilesThatMoveGetAStandIn() throws {
+    func testOnlyGroupsThatMoveGetAStandIn() throws {
         let area = CGRect(x: 0, y: 0, width: 1600, height: 900)
-        var state = ViewState(layout: Preset.columns.make(["a", "b"]))
-        state.layout.dock("c", at: .center, beside: state.layout.node(for: "a"))
-        state.layout.dock(ViewState.desktop, at: .right)
-        func plan() -> Plan { Plan(state: state, bounds: area, visible: ["a", "b", "c"], gap: 0) }
-        func tiles(_ ids: String...) -> Set<UUID> { Set(ids.compactMap(state.layout.node)) }
+        var state = GroupState()
+        let first = try XCTUnwrap(state.merge(["a", "b"], frame: CGRect(x: 40, y: 40, width: 700, height: 500), in: area))
+        let second = try XCTUnwrap(state.merge(["c", "d"], frame: CGRect(x: 800, y: 40, width: 700, height: 500), in: area))
+        func plan() -> Plan { Plan(state: state, bounds: area, visible: ["a", "b", "c", "d"], inset: 0) }
         let base = plan()
         XCTAssertEqual(plan().changed(since: base), [])
-        let group = try XCTUnwrap(state.layout.node(for: "a"))
-        state.editGroup(group) { $0.split = 0.4 }
-        XCTAssertEqual(plan().changed(since: base), tiles("a"))
-        state.editGroup(group) { $0.split = nil; $0.place(CGRect(x: 40, y: 40, width: 500, height: 400), in: area) }
-        XCTAssertEqual(plan().changed(since: base), tiles("a"))
-        state.editGroup(group) { $0.frame = nil }
+        state.editGroup(first) { $0.pair = ["a", "b"]; $0.split = 0.4 }
+        XCTAssertEqual(plan().changed(since: base), [first])
+        state.editGroup(first) { $0.split = nil; $0.place(CGRect(x: 80, y: 60, width: 500, height: 400), in: area) }
+        XCTAssertEqual(plan().changed(since: base), [first])
+        state.editGroup(first) { $0.place(CGRect(x: 40, y: 40, width: 700, height: 500), in: area) }
         XCTAssertEqual(plan(), base)
-        // The empty desktop area next to the last seam has nothing to show.
-        let seam = try XCTUnwrap(base.layout.seams.max { $0.frame.minX < $1.frame.minX })
-        state.layout.resize(seam.id, ratio: seam.ratio * 0.8)
-        XCTAssertTrue(plan().changed(since: base).contains(try XCTUnwrap(state.layout.node(for: "b"))))
-        XCTAssertFalse(plan().changed(since: base).contains(try XCTUnwrap(state.layout.node(for: ViewState.desktop))))
+        state.editGroup(second) { $0.place(CGRect(x: 820, y: 40, width: 700, height: 500), in: area) }
+        XCTAssertEqual(plan().changed(since: base), [second])
     }
 
     private func image(_ size: CGSize, corner: CGFloat, alpha: CGFloat = 1) throws -> CGImage {
@@ -66,7 +61,6 @@ final class StageTests: XCTestCase {
     func testPictureFollowsTheCornersOfItsWindow() throws {
         let round = try XCTUnwrap(WindowPicture(try image(CGSize(width: 1200, height: 800), corner: 32), scale: 2))
         XCTAssertEqual(round.radius, 16, accuracy: 1)
-        // Out of focus the corners are filled, so they can be cut at any size.
         let soft = NSBitmapImageRep(cgImage: round.soft)
         for (x, y) in [(0, 0), (soft.pixelsWide - 1, 0), (0, soft.pixelsHigh - 1), (soft.pixelsWide / 2, soft.pixelsHigh / 2)] {
             let color = try XCTUnwrap(soft.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
@@ -100,11 +94,11 @@ final class StageTests: XCTestCase {
     }
 
     func testPreferencesFromAnEarlierVersionKeepTheirValues() throws {
-        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(Options())) as? [String: Any])
-        XCTAssertNil(saved["pictures"])
-        saved["gap"] = 18
-        let options = try JSONDecoder().decode(Options.self, from: JSONSerialization.data(withJSONObject: saved))
-        XCTAssertEqual(options.gap, 18)
+        let legacy = #"{"docking":false,"requireOption":true,"gap":18,"keys":true,"restore":false}"#
+        let options = try JSONDecoder().decode(Options.self, from: Data(legacy.utf8))
+        XCTAssertFalse(options.dragMerge)
+        XCTAssertTrue(options.requireOption)
+        XCTAssertFalse(options.restore)
         XCTAssertNil(options.pictures)
     }
 }

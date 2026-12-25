@@ -10,6 +10,20 @@ struct ManagedWindow: Identifiable, Equatable, Sendable {
     let frame: CGRect
     let minimized: Bool
     let onScreen: Bool
+    let tabTitles: [String]
+
+    init(id: String, pid: pid_t, bundleID: String, appName: String, title: String,
+         frame: CGRect, minimized: Bool, onScreen: Bool, tabTitles: [String] = []) {
+        self.id = id
+        self.pid = pid
+        self.bundleID = bundleID
+        self.appName = appName
+        self.title = title
+        self.frame = frame
+        self.minimized = minimized
+        self.onScreen = onScreen
+        self.tabTitles = tabTitles
+    }
 
     // AppKit can temporarily report AXDialog while an app is hidden or its
     // window minimized. Only retain windows verified before they disappeared.
@@ -28,19 +42,6 @@ enum WindowGeometry {
     static func valid(_ rect: CGRect) -> Bool {
         !rect.isInfinite && rect.origin.x.isFinite && rect.origin.y.isFinite &&
             rect.size.width.isFinite && rect.size.height.isFinite && rect.size.width > 0 && rect.size.height > 0
-    }
-
-    // AXWindow is also returned over some empty content views. Require a
-    // recognisable left-hand button cluster and stay within its vertical band.
-    // These coordinates are all in the AX (top-left origin) space.
-    static func inTitleBand(_ point: CGPoint, window: CGRect, close: CGRect, zoom: CGRect) -> Bool {
-        guard window.contains(close), window.contains(zoom), window.contains(point),
-              (8...24).contains(close.height), (8...24).contains(zoom.height),
-              abs(close.midY - zoom.midY) <= 2, close.minX - window.minX <= 42,
-              close.maxX < zoom.minX, zoom.maxX - window.minX <= 128,
-              (8...36).contains(close.midY - window.minY) else { return false }
-        return point.x > zoom.maxX + 6 && point.x < window.maxX - 8 &&
-            point.y > window.minY + 4 && abs(point.y - close.midY) <= close.height / 2 + 2
     }
 }
 
@@ -89,6 +90,8 @@ final class WindowAccess {
     private var writers: [String: LiveFrameWriter] = [:]
     private var queues: [pid_t: DispatchQueue] = [:]
 
+    var isRefreshing: Bool { refreshing }
+
     static var trusted: Bool { AXIsProcessTrusted() }
 
     static func requestPermission() {
@@ -102,7 +105,7 @@ final class WindowAccess {
 
     private var primaryHeight: CGFloat { NSScreen.screens.first?.frame.maxY ?? 0 }
 
-    private func snapshot(excluding: Set<String>) -> WindowScan {
+    private func snapshot(excluding: Set<String>, trackedPIDs: Set<pid_t>) -> WindowScan {
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> WindowScan.App? in
             guard app.activationPolicy == .regular, !app.isTerminated, app.isFinishedLaunching,
                   app.processIdentifier != getpid(), let bundleID = app.bundleIdentifier,
@@ -111,7 +114,8 @@ final class WindowAccess {
                          name: app.localizedName ?? bundleID, hidden: app.isHidden)
         }
         return WindowScan(apps: apps, primaryHeight: primaryHeight,
-                          previous: Dictionary(grouping: records.values, by: { $0.window.pid }))
+                          previous: Dictionary(grouping: records.values, by: { $0.window.pid }),
+                          trackedPIDs: trackedPIDs)
     }
 
     private func update(_ rows: [WindowRecord]) -> [ManagedWindow] {
@@ -120,18 +124,19 @@ final class WindowAccess {
         return rows.map(\.window).filter { seen.insert($0.id).inserted }
     }
 
-    func scan(excluding: Set<String>) -> [ManagedWindow] {
+    func scan(excluding: Set<String>, trackedPIDs: Set<pid_t> = []) -> [ManagedWindow] {
         revision &+= 1
         guard Self.trusted else { return update([]) }
-        return update(snapshot(excluding: excluding).read())
+        return update(snapshot(excluding: excluding, trackedPIDs: trackedPIDs).read())
     }
 
     /// Use for polling. Ignore a slow scan if an explicit action superseded it.
-    func refresh(excluding: Set<String>, completion: @escaping @MainActor ([ManagedWindow]) -> Void) {
+    func refresh(excluding: Set<String>, trackedPIDs: Set<pid_t> = [],
+                 completion: @escaping @MainActor ([ManagedWindow]) -> Void) {
         guard !refreshing else { return }
         guard Self.trusted else { completion(update([])); return }
         refreshing = true
-        let request = snapshot(excluding: excluding)
+        let request = snapshot(excluding: excluding, trackedPIDs: trackedPIDs)
         let current = revision
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let rows = request.read()
@@ -144,6 +149,11 @@ final class WindowAccess {
         }
     }
 
+    func tabTitles(for id: String) -> [String] {
+        guard let row = records[id], row.window.onScreen else { return [] }
+        return AXReader.tabTitles(row.element)
+    }
+
     func focusedID() -> String? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               records.values.contains(where: { $0.window.pid == pid }) else { return nil }
@@ -153,28 +163,6 @@ final class WindowAccess {
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &raw) == .success,
               let focused = raw, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         return records.first(where: { CFEqual($0.value.element, focused) })?.key
-    }
-
-    /// Only accept a hit on the window itself. Never climb from a toolbar,
-    /// text field, tab, title text, or traffic-light button to its owner.
-    func titleBarWindow(at point: CGPoint) -> String? {
-        guard point.x.isFinite, point.y.isFinite, !records.isEmpty else { return nil }
-        let location = CGPoint(x: point.x, y: primaryHeight - point.y)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(location.x),
-                                               Float(location.y), &hit) == .success, let hit,
-              let row = records.values.first(where: { $0.window.onScreen && CFEqual($0.element, hit) }) else {
-            return nil
-        }
-        let keys = AXReader.frameKeys + [kAXRoleAttribute, kAXSubroleAttribute, kAXMinimizedAttribute,
-                                        "AXFullScreen", kAXModalAttribute, kAXCloseButtonAttribute, kAXZoomButtonAttribute]
-        guard let values = AXReader.read(row.element, attributes: keys),
-              values[2] as? String == kAXWindowRole, values[3] as? String == kAXStandardWindowSubrole,
-              values[4] as? Bool != true, values[5] as? Bool != true, values[6] as? Bool != true,
-              let frame = AXReader.frame(values),
-              let close = AXReader.buttonFrame(values[7]), let zoom = AXReader.buttonFrame(values[8]),
-              WindowGeometry.inTitleBand(location, window: frame, close: close, zoom: zoom) else { return nil }
-        return row.window.id
     }
 
     func currentFrame(_ id: String) -> CGRect? {
@@ -295,6 +283,7 @@ private struct WindowScan: Sendable {
     let apps: [App]
     let primaryHeight: CGFloat
     let previous: [pid_t: [WindowRecord]]
+    let trackedPIDs: Set<pid_t>
 
     func read() -> [WindowRecord] {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -334,9 +323,10 @@ private struct WindowScan: Sendable {
                 let visible = hidden ? nil : order.take(pid: app.pid, bounds: bounds, number: old?.number)
                 let number = visible?.number ?? old?.number
                 let id = old?.window.id ?? "\(app.pid):\(number.map(String.init) ?? UUID().uuidString)"
+                let tabTitles = visible != nil && trackedPIDs.contains(app.pid) ? AXReader.tabTitles(element) : []
                 let window = ManagedWindow(id: id, pid: app.pid, bundleID: app.bundleID, appName: app.name,
                                            title: title, frame: WindowGeometry.flip(bounds, primaryHeight: primaryHeight),
-                                           minimized: minimized, onScreen: visible != nil)
+                                           minimized: minimized, onScreen: visible != nil, tabTitles: tabTitles)
                 records.append(WindowRecord(window: window, element: element, number: number, rank: visible?.rank ?? .max))
             }
         }
@@ -396,13 +386,29 @@ private enum AXReader {
         return AXUIElementSetAttributeValue(element, key as CFString, value) == .success
     }
 
-    static func buttonFrame(_ raw: AnyObject) -> CGRect? {
-        guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-        let element = raw as! AXUIElement
-        AXUIElementSetMessagingTimeout(element, 0.05)
-        guard let values = read(element, attributes: frameKeys + [kAXRoleAttribute]),
-              values[2] as? String == kAXButtonRole else { return nil }
-        return frame(values)
+    static func tabTitles(_ element: AXUIElement) -> [String] {
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &raw) == .success,
+              let children = raw as? [AXUIElement] else { return [] }
+        for child in children.prefix(24) {
+            AXUIElementSetMessagingTimeout(child, 0.03)
+            var role: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &role) == .success,
+                  (role as? String) == kAXTabGroupRole else { continue }
+            var tabsRaw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(child, kAXChildrenAttribute as CFString, &tabsRaw) == .success,
+                  let tabs = tabsRaw as? [AXUIElement] else { return [] }
+            var titles = [String]()
+            for tab in tabs.prefix(64) {
+                AXUIElementSetMessagingTimeout(tab, 0.03)
+                guard let values = read(tab, attributes: [kAXRoleAttribute, kAXTitleAttribute]),
+                      values[0] as? String == kAXRadioButtonRole,
+                      let title = values[1] as? String, !title.isEmpty else { continue }
+                titles.append(title)
+            }
+            if titles.count > 1 { return titles }
+        }
+        return []
     }
 
     static func canArrange(_ element: AXUIElement) -> Bool {

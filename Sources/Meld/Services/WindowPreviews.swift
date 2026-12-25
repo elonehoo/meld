@@ -15,7 +15,7 @@ final class WindowPreviews {
     }
 
     func update(_ store: MeldStore) {
-        guard store.options.previews, store.authorized, store.controlVisible, store.page == .layout,
+        guard store.options.previews, store.authorized, store.controlVisible, store.page == .groups,
               !store.stopped, WindowCapture.allowed,
               let plan = store.arrangement.plans[store.selected] else {
             clear()

@@ -27,7 +27,12 @@ struct MergeSheet: View {
         .padding(24)
         .frame(width: 488)
         .tint(.iris)
-        .onAppear { store.refresh() }
+        .onAppear {
+            store.refresh()
+            if let seed = store.mergeSeed, store.visibleIDs.contains(seed), !checked.contains(seed) {
+                checked = [seed]
+            }
+        }
         .onChange(of: store.visibleIDs) { _, available in
             checked.removeAll { !available.contains($0) }
         }
@@ -53,7 +58,7 @@ struct MergeSheet: View {
         .padding(14).background(Color.iris.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
         Text("授权生效后，这里会自动显示你的窗口。").font(.callout).foregroundStyle(.secondary)
         HStack {
-            Button("仅合并演示窗口") { store.arrange(.tabs); dismiss() }.buttonStyle(.link)
+            Button("仅合并演示窗口") { store.mergeDemoWindows(); dismiss() }.buttonStyle(.link)
             Spacer()
             cancel
             Button("打开系统设置") { WindowAccess.requestPermission() }.buttonStyle(CapsuleAction(primary: true))

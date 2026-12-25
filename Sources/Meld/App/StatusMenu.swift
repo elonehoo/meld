@@ -5,12 +5,12 @@ import MeldCore
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let store: MeldStore
-    private var commands: [MeldCommand] = []
+    private var actions: [() -> Void] = []
 
     init(_ store: MeldStore) {
         self.store = store
         super.init()
-        item.button?.image = NSImage(systemSymbolName: "rectangle.split.2x1.fill", accessibilityDescription: "Meld")
+        item.button?.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: "Meld")
         item.button?.toolTip = "Meld"
         item.menu = NSMenu()
         item.menu?.delegate = self
@@ -18,67 +18,80 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         store.selectDisplayAtPointer()
-        commands = []
+        actions = []
         menu.removeAllItems()
-        func add(_ label: String, _ command: MeldCommand, _ symbol: String? = nil,
-                 to parent: NSMenu? = nil) {
+
+        func add(_ label: String, symbol: String? = nil, enabled: Bool = true,
+                 to parent: NSMenu? = nil, action: @escaping () -> Void) {
             let entry = (parent ?? menu).addItem(withTitle: label, action: #selector(run(_:)), keyEquivalent: "")
-            entry.tag = commands.count
+            entry.tag = actions.count
             entry.target = self
+            entry.isEnabled = enabled
             if let symbol { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-            commands.append(command)
+            actions.append(action)
         }
-        func group(_ label: String, symbol: String) -> NSMenu {
-            let parent = menu.addItem(withTitle: label, action: nil, keyEquivalent: "")
-            parent.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            let child = NSMenu(title: label)
-            parent.submenu = child
-            return child
+
+        add("打开 Meld", symbol: "macwindow") { [weak store] in
+            store?.page = .groups
+            store?.present()
         }
-        add("打开 Meld", .open, "macwindow")
-        let merge = menu.addItem(withTitle: "合并窗口…", action: #selector(mergeWindows), keyEquivalent: "")
-        merge.target = self
-        merge.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
+        add("合并窗口…", symbol: "square.on.square") { [weak store] in
+            store?.openMerge()
+        }
+
         if store.authorized {
-            menu.addItem(.separator())
-            add("排列所有窗口", .arrange, "square.grid.2x2")
-            add("全部浮动", .floatAll, "square.on.square")
-            let moves = group("当前窗口", symbol: "rectangle.split.2x1")
-            add("聚焦", .frameWindow, to: moves)
-            add("恢复浮动", .float, to: moves)
-            moves.addItem(.separator())
-            for (label, edge) in [("停靠到左侧", DockEdge.left), ("停靠到右侧", .right),
-                                  ("停靠到上方", .top), ("停靠到下方", .bottom), ("合并为标签", .center)] {
-                add(label, .dock(edge), to: moves)
+            let focusedID = store.access.focusedID()
+            if let focusedID, let window = store.window(focusedID), window.onScreen,
+               let display = store.displays.owner(of: window.frame) {
+                store.selected = display.id
+                store.focused = focusedID
             }
-            add("下一个标签", .nextTab, to: moves)
-            add("上一个标签", .previousTab, to: moves)
-            menu.addItem(.separator())
-            add("显示全部", .everything, "arrow.down.right.and.arrow.up.left")
-            add("后退", .back, "chevron.left")
-            add("前进", .forward, "chevron.right")
-            let views = group("已存视图", symbol: "bookmark")
-            let save = group("保存视图", symbol: "bookmark.fill")
-            for i in 1...9 {
-                let name = store.space.views[i]?.name ?? "未使用"
-                add("\(i)   \(String(name.prefix(25)))", .view(i), to: views)
-                add("\(i)   \(String(name.prefix(25)))", .saveView(i), to: save)
+            let groups = store.visibleGroups
+            if !groups.isEmpty {
+                menu.addItem(.separator())
+                if let group = store.activeGroup {
+                    let isSplit = group.split != nil
+                    add(isSplit ? "结束并排显示" : "并排显示", symbol: "rectangle.split.2x1") { [weak store] in
+                        store?.toggleSplit(group.id)
+                    }
+                    add(group.zoomed ? "还原窗口组" : "放大窗口组",
+                        symbol: group.zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") { [weak store] in
+                        store?.toggleZoom(group.id, activate: true)
+                    }
+                    add("下一个标签", symbol: "arrow.right") { [weak store] in
+                        store?.switchTab(step: 1, in: group.id, activate: true)
+                    }
+                    add("上一个标签", symbol: "arrow.left") { [weak store] in
+                        store?.switchTab(step: -1, in: group.id, activate: true)
+                    }
+                    if let current = store.window(group.active) {
+                        add("移出「\(current.appName.prefix(20))」", symbol: "arrow.up.right.square") { [weak store] in
+                            store?.detach(current.id, activate: true)
+                        }
+                    }
+                    add("解散当前窗口组", symbol: "rectangle.stack.badge.minus") { [weak store] in
+                        store?.dissolveGroup(group.id)
+                    }
+                }
+                if groups.count > 1 {
+                    add("解散全部窗口组", symbol: "xmark.square") { [weak store] in
+                        store?.dissolveAll()
+                    }
+                }
             }
         }
+
         menu.addItem(.separator())
-        add("偏好设置…", .settings(nil), "gearshape")
+        add("偏好设置…", symbol: "gearshape") { [weak store] in
+            store?.page = .preferences
+            store?.present()
+        }
         menu.addItem(withTitle: "退出 Meld", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
     @objc private func run(_ item: NSMenuItem) {
-        guard commands.indices.contains(item.tag) else { return }
-        store.external(commands[item.tag])
-    }
-
-    @objc private func mergeWindows() {
-        store.page = .layout
-        store.present()
-        store.showingMerge = true
+        guard actions.indices.contains(item.tag) else { return }
+        actions[item.tag]()
     }
 
     static func mainMenu() -> NSMenu {
