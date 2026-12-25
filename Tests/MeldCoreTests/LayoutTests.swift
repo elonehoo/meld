@@ -100,6 +100,32 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(layout.render(in: screen).tiles.first?.active, "C")
     }
 
+    func testReorderingTabsPreservesSelectionHiddenTabsAndPersistence() throws {
+        var layout = Layout()
+        for name in ["A", "B", "C", "D"] { layout.dock(name, at: .center) }
+        let group = try XCTUnwrap(layout.rootID)
+        layout.select("B")
+        layout.moveTab("D", to: "B")
+        XCTAssertEqual(layout.windows(in: group), ["A", "D", "B", "C"])
+        XCTAssertEqual(layout.render(in: screen).tiles.first?.active, "B")
+        layout.moveTab("A", to: "C")
+        XCTAssertEqual(layout.windows(in: group), ["D", "B", "C", "A"])
+        XCTAssertEqual(layout.render(in: screen).tiles.first?.active, "B")
+        // Moving across a hidden window still lands at the expected visible slot.
+        layout.moveTab("D", to: "C")
+        XCTAssertEqual(layout.windows(in: group), ["B", "C", "D", "A"])
+        XCTAssertEqual(layout.render(in: screen, hidden: ["B"]).tiles.first?.windows, ["C", "D", "A"])
+        // Ignore no-ops and cross-tile targets.
+        layout.dock("E", at: .right)
+        let before = layout
+        layout.moveTab("A", to: "A")
+        layout.moveTab("A", to: "E")
+        layout.moveTab("missing", to: "A")
+        XCTAssertEqual(layout, before)
+        let restored = try JSONDecoder().decode(Layout.self, from: JSONEncoder().encode(layout))
+        XCTAssertEqual(restored.windows(in: group), ["B", "C", "D", "A"])
+    }
+
     func testRedockInsideOwnParentAndMoveAcrossTree() throws {
         var layout = Layout()
         layout.dock("A", at: .left)

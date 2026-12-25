@@ -146,6 +146,18 @@ public struct Layout: Codable, Equatable {
         nodes[id] = .tabs(tabs, active: window)
     }
 
+    /// Moves `window` to the slot currently occupied by `target` in the same tab group.
+    public mutating func moveTab(_ window: String, to target: String) {
+        guard window != target,
+              let id = node(for: window),
+              case .tabs(var tabs, let active) = nodes[id],
+              let from = tabs.firstIndex(of: window),
+              let to = tabs.firstIndex(of: target) else { return }
+        tabs.remove(at: from)
+        tabs.insert(window, at: to)
+        nodes[id] = .tabs(tabs, active: active)
+    }
+
     public mutating func resize(_ node: UUID, ratio: Double) {
         guard ratio.isFinite, case .split(let vertical, _, let a, let b) = nodes[node] else { return }
         nodes[node] = .split(vertical: vertical, ratio: min(0.95, max(0.05, ratio)), first: a, second: b)

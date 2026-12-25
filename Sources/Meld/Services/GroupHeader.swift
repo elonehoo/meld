@@ -6,6 +6,7 @@ import AppKit
 final class GroupHeader: NSView, NSViewToolTipOwner {
     var select: ((String) -> Void)?
     var detach: ((String) -> Void)?
+    var reorder: ((String, String) -> Void)?
     var toggleSplit: (() -> Void)?
     var zoom: (() -> Void)?
     var fit: (() -> Void)?
@@ -18,6 +19,19 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         case grip, tab(String), plus, split, zoom, more
     }
 
+    private struct TabDrag {
+        let id: String
+        let originalOrder: [String]
+        var order: [String]
+        let startX: CGFloat
+        let slotWidth: CGFloat
+        let tabWidth: CGFloat
+        let grabOffset: CGFloat
+        var currentX: CGFloat
+        var didReorder = false
+        var didTear = false
+    }
+
     private var items: [ManagedWindow] = []
     private var icons: [String: NSImage] = [:]
     private var active = ""
@@ -26,10 +40,30 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     fileprivate var cells: [(part: Part, rect: CGRect)] = []
     private var hover: Part?
     private var pressed: Part?
+    private var pressPoint = CGPoint.zero
     private var origin = CGPoint.zero
     private var dragging = false
     private var tearing = false
+    private var tabDrag: TabDrag?
     let dragPacer = DragPacer()
+
+    var displayedTabOrder: [String] {
+        if let drag = tabDrag, !tearing { return drag.order }
+        return cells.compactMap {
+            if case let .tab(id) = $0.part { return id }
+            return nil
+        }
+    }
+
+    func cancelDrag() {
+        dragPacer.stop()
+        guard tabDrag != nil || pressed != nil else { return }
+        pressed = nil
+        dragging = false
+        tearing = false
+        tabDrag = nil
+        needsDisplay = true
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -59,6 +93,10 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         let bundles = Set(items.map(\.bundleID))
         icons = icons.filter { bundles.contains($0.key) }
         for item in items where icons[item.bundleID] == nil { icons[item.bundleID] = item.icon }
+        if let drag = tabDrag {
+            let ids = Set(items.map(\.id))
+            if !drag.originalOrder.allSatisfy(ids.contains) { cancelDrag() }
+        }
         needsLayout = true
         needsDisplay = true
     }
@@ -142,7 +180,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
               userData: UnsafeMutableRawPointer?) -> String {
         let part = part(at: point)
-        if case .tab = part { return label(part) + "\n单击切换，拖出标签栏可移出窗口" }
+        if case .tab = part { return label(part) + "\n单击切换，左右拖动调整顺序，拖出标签栏可移出窗口" }
         return label(part)
     }
 
@@ -161,7 +199,59 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
             CGRect(x: 0, y: StripTone.shaded, width: bounds.width, height: max(0, bounds.height - StripTone.shaded)).fill()
         }
         draw(.grip, in: CGRect(x: 0, y: bar.midY - 12, width: 26, height: 24))
+        if let drag = tabDrag {
+            for cell in cells {
+                if case .tab = cell.part { continue }
+                draw(cell.part, in: cell.rect)
+            }
+            if tearing {
+                for (index, id) in drag.originalOrder.enumerated() {
+                    let rect = CGRect(x: drag.startX + CGFloat(index) * drag.slotWidth,
+                                      y: bar.midY - 12, width: drag.tabWidth, height: 24)
+                    if id == drag.id, let ctx = NSGraphicsContext.current?.cgContext {
+                        ctx.saveGState()
+                        ctx.setAlpha(0.35)
+                        draw(.tab(id), in: rect)
+                        ctx.restoreGState()
+                    } else {
+                        draw(.tab(id), in: rect)
+                    }
+                }
+            } else {
+                for (index, id) in drag.order.enumerated() where id != drag.id {
+                    let rect = CGRect(x: drag.startX + CGFloat(index) * drag.slotWidth,
+                                      y: bar.midY - 12, width: drag.tabWidth, height: 24)
+                    draw(.tab(id), in: rect)
+                }
+                let floating = CGRect(x: drag.currentX, y: bar.midY - 12, width: drag.tabWidth, height: 24)
+                drawFloatingTab(drag.id, in: floating)
+            }
+            return
+        }
         for cell in cells { draw(cell.part, in: cell.rect) }
+    }
+
+    private func drawFloatingTab(_ id: String, in rect: CGRect) {
+        guard let item = items.first(where: { $0.id == id }) else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let shape = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        let selected = id == active
+        let tone = NSColor(cgColor: StripTone.color(for: effectiveAppearance)) ?? .windowBackgroundColor
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(dark ? 0.38 : 0.16)
+        shadow.shadowBlurRadius = 4
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.set()
+        tone.setFill()
+        shape.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.white.withAlphaComponent(selected ? (dark ? 0.22 : 0.92) : (dark ? 0.14 : 0.72)).setFill()
+        shape.fill()
+        NSColor.labelColor.withAlphaComponent(dark ? 0.18 : 0.14).setStroke()
+        shape.lineWidth = 0.75
+        shape.stroke()
+        drawTab(item, in: rect, selected: selected)
     }
 
     fileprivate func draw(_ part: Part, in rect: CGRect) {
@@ -255,10 +345,13 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         dragPacer.stop()
         NSApp.preventWindowOrdering()
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
-        pressed = part(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        pressed = part(at: point)
+        pressPoint = point
         origin = NSEvent.mouseLocation
         dragging = false
         tearing = false
+        tabDrag = nil
         needsDisplay = true
         if pressed == .grip { hold?(true) }
     }
@@ -268,35 +361,109 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
     }
 
+    private func beginTabDrag(for id: String, at point: CGPoint) -> TabDrag? {
+        let tabCells: [(id: String, rect: CGRect)] = cells.compactMap { cell in
+            guard case let .tab(tabID) = cell.part else { return nil }
+            return (tabID, cell.rect)
+        }
+        guard let first = tabCells.first, let current = tabCells.first(where: { $0.id == id }) else { return nil }
+        let slotWidth: CGFloat = tabCells.count > 1
+            ? tabCells[1].rect.minX - first.rect.minX
+            : current.rect.width + 2
+        var drag = TabDrag(
+            id: id,
+            originalOrder: tabCells.map(\.id),
+            order: tabCells.map(\.id),
+            startX: first.rect.minX,
+            slotWidth: max(1, slotWidth),
+            tabWidth: current.rect.width,
+            grabOffset: pressPoint.x - current.rect.minX,
+            currentX: current.rect.minX
+        )
+        updateTabDrag(&drag, at: point)
+        return drag
+    }
+
+    private func updateTabDrag(_ drag: inout TabDrag, at point: CGPoint) {
+        let maxX = drag.startX + CGFloat(max(0, drag.order.count - 1)) * drag.slotWidth
+        drag.currentX = min(maxX, max(drag.startX, point.x - drag.grabOffset))
+        guard drag.order.count > 1 else { return }
+        let center = drag.currentX + drag.tabWidth / 2
+        let index = min(drag.order.count - 1, max(0, Int(floor((center - drag.startX) / drag.slotWidth))))
+        if let current = drag.order.firstIndex(of: drag.id), current != index {
+            drag.order.remove(at: current)
+            drag.order.insert(drag.id, at: index)
+            drag.didReorder = true
+        }
+    }
+
+    private func isTearLocation(_ point: CGPoint) -> Bool {
+        !bounds.insetBy(dx: -24, dy: -14).contains(point)
+    }
+
     override func mouseDragged(with event: NSEvent) {
         guard let pressed else { return }
-        let offset = delta
-        guard dragging || hypot(offset.x, offset.y) > 4 else { return }
         if pressed == .grip {
+            let offset = delta
+            guard dragging || hypot(offset.x, offset.y) > 4 else { return }
             dragging = true
             NSCursor.closedHand.set()
             dragPacer.request(in: self) { [weak self] in
                 guard let self else { return }
                 self.move?(self.delta, false)
             }
-        } else if case .tab = pressed {
+        } else if case let .tab(id) = pressed {
+            let point = convert(event.locationInWindow, from: nil)
+            guard dragging || hypot(point.x - pressPoint.x, point.y - pressPoint.y) > 4 else { return }
             dragging = true
-            tearing = !bounds.insetBy(dx: -10, dy: -12).contains(convert(event.locationInWindow, from: nil))
+            hover = nil
+            var drag = tabDrag ?? beginTabDrag(for: id, at: point)
+            tearing = isTearLocation(point)
+            if var activeDrag = drag {
+                if tearing {
+                    activeDrag.didTear = true
+                    activeDrag.order = activeDrag.originalOrder
+                } else {
+                    updateTabDrag(&activeDrag, at: point)
+                }
+                drag = activeDrag
+            }
+            tabDrag = drag
             (tearing ? NSCursor.disappearingItem : .closedHand).set()
+            needsDisplay = true
         }
     }
 
     override func mouseUp(with event: NSEvent) {
         dragPacer.stop()
         guard let part = pressed else { return }
+        let drag = tabDrag
+        let wasDragging = dragging
         pressed = nil
+        dragging = false
+        tearing = false
+        tabDrag = nil
         needsDisplay = true
         defer { if part == .grip { hold?(false) } }
         let point = convert(event.locationInWindow, from: nil)
-        if dragging {
+        if wasDragging {
             NSCursor.arrow.set()
             if part == .grip { move?(delta, true); return }
-            if case let .tab(id) = part, tearing, !bounds.contains(point) { detach?(id); return }
+            if case let .tab(id) = part {
+                let torn = isTearLocation(point)
+                if torn && !bounds.contains(point) { detach?(id); return }
+                if var activeDrag = drag {
+                    if !torn { updateTabDrag(&activeDrag, at: point) }
+                    if activeDrag.order != activeDrag.originalOrder,
+                       let destination = activeDrag.order.firstIndex(of: id),
+                       destination < activeDrag.originalOrder.count {
+                        let target = activeDrag.originalOrder[destination]
+                        if target != id { reorder?(id, target) }
+                        return
+                    }
+                    if activeDrag.didReorder || activeDrag.didTear { return }
+                }
+            }
         }
         guard self.part(at: point) == part else { return }
         if event.clickCount == 2 {
@@ -320,6 +487,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        cancelDrag()
         NSApp.preventWindowOrdering()
         let target = part(at: convert(event.locationInWindow, from: nil))
         var id = active

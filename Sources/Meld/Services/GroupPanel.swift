@@ -68,7 +68,7 @@ final class GroupPanel: NSPanel {
     override func orderOut(_ sender: Any?) {
         settle?.cancel()
         shell.dragPacer.stop()
-        header.dragPacer.stop()
+        header.cancelDrag()
         for panel in layers { panel.orderOut(sender) }
         super.orderOut(sender)
     }
@@ -90,6 +90,10 @@ final class GroupPanel: NSPanel {
         header.detach = { [weak store] id in
             store?.selected = display.id
             store?.detach(id, activate: true)
+        }
+        header.reorder = { [weak store] id, target in
+            store?.selected = display.id
+            store?.reorderTab(id, to: target)
         }
         header.toggleSplit = { [weak store] in
             store?.selected = display.id

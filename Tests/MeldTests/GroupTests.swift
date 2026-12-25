@@ -175,4 +175,106 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(copy, old)
         XCTAssertEqual(copy.project(in: area).tiles.first?.frame, area)
     }
+
+    @MainActor func testGroupHeaderDragsTabsToReorderAndTearOff() throws {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 38),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let header = GroupHeader(frame: CGRect(x: 0, y: 0, width: 700, height: 38))
+        window.contentView = header
+        let items = ["a", "b", "c", "d"].enumerated().map { index, id in
+            ManagedWindow(id: id, pid: pid_t(100 + index), bundleID: "com.example.\(id)",
+                          appName: id.uppercased(), title: id.uppercased(),
+                          frame: CGRect(x: 0, y: 0, width: 600, height: 400),
+                          minimized: false, onScreen: true)
+        }
+        header.update(items: items, active: "b", pair: nil, enlarged: false)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertEqual(header.displayedTabOrder, ["a", "b", "c", "d"])
+
+        var reordered = [(String, String)]()
+        var detached = [String]()
+        var selected = [String]()
+        header.reorder = { reordered.append(($0, $1)) }
+        header.detach = { detached.append($0) }
+        header.select = { selected.append($0) }
+
+        let slotWidth = floor((700.0 - 4 * 27 - 8 - 26 - 16) / 4)
+        func center(slot: Int) -> CGPoint { CGPoint(x: 26 + (CGFloat(slot) + 0.5) * slotWidth, y: 19) }
+        func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                             timestamp: 0, windowNumber: window.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+
+        // Drag "a" right onto slot 2 ("c").
+        header.mouseDown(with: try event(.leftMouseDown, at: center(slot: 0)))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: center(slot: 2)))
+        XCTAssertEqual(header.displayedTabOrder, ["b", "c", "a", "d"])
+        header.mouseUp(with: try event(.leftMouseUp, at: center(slot: 2)))
+        XCTAssertEqual(reordered.map { "\($0.0)->\($0.1)" }, ["a->c"])
+        XCTAssertTrue(detached.isEmpty && selected.isEmpty)
+
+        // Drag "d" left onto slot 0 ("a").
+        header.mouseDown(with: try event(.leftMouseDown, at: center(slot: 3)))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: center(slot: 0)))
+        XCTAssertEqual(header.displayedTabOrder, ["d", "a", "b", "c"])
+        header.mouseUp(with: try event(.leftMouseUp, at: center(slot: 0)))
+        XCTAssertEqual(reordered.map { "\($0.0)->\($0.1)" }, ["a->c", "d->a"])
+
+        // Drag vertically outside to detach.
+        let outside = CGPoint(x: center(slot: 1).x, y: -25)
+        header.mouseDown(with: try event(.leftMouseDown, at: center(slot: 1)))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: outside))
+        XCTAssertEqual(header.displayedTabOrder, ["a", "b", "c", "d"])
+        header.mouseUp(with: try event(.leftMouseUp, at: outside))
+        XCTAssertEqual(detached, ["b"])
+
+        // Drag outside and back into the strip to reorder instead of detaching.
+        header.mouseDown(with: try event(.leftMouseDown, at: center(slot: 3)))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: outside))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: center(slot: 1)))
+        XCTAssertEqual(header.displayedTabOrder, ["a", "d", "b", "c"])
+        header.mouseUp(with: try event(.leftMouseUp, at: center(slot: 1)))
+        XCTAssertEqual(reordered.map { "\($0.0)->\($0.1)" }, ["a->c", "d->a", "d->b"])
+        XCTAssertEqual(detached, ["b"])
+
+        // Drag across another slot and back to original slot cancels without selecting.
+        header.mouseDown(with: try event(.leftMouseDown, at: center(slot: 0)))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: center(slot: 2)))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: center(slot: 0)))
+        header.mouseUp(with: try event(.leftMouseUp, at: center(slot: 0)))
+        XCTAssertEqual(reordered.count, 3)
+        XCTAssertTrue(selected.isEmpty)
+
+        // Plain click selects the tab.
+        header.mouseDown(with: try event(.leftMouseDown, at: center(slot: 2)))
+        header.mouseUp(with: try event(.leftMouseUp, at: center(slot: 2)))
+        XCTAssertEqual(selected, ["c"])
+    }
+
+    @MainActor func testReorderingTabsUpdatesStoreAndSplitPairOrder() throws {
+        let suite = "com.elonehoo.Meld.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MeldStore(defaults: defaults)
+        var layout = Preset.tabs.make(["a", "b", "c"])
+        let node = try XCTUnwrap(layout.rootID)
+        layout.select("a")
+        store.desktop.space.change(record: false) { view in
+            view = ViewState(layout: layout)
+            view.editGroup(node) { group in
+                group.pair = ["a", "b"]
+                group.split = 0.5
+            }
+        }
+        store.reorderTab("c", to: "b")
+        XCTAssertEqual(store.state.layout.windows(in: node), ["a", "c", "b"])
+        XCTAssertEqual(store.state.groups?[node]?.pair, ["a", "b"])
+        store.reorderTab("b", to: "a")
+        XCTAssertEqual(store.state.layout.windows(in: node), ["b", "a", "c"])
+        XCTAssertEqual(store.state.groups?[node]?.pair, ["b", "a"])
+        store.perform(.back)
+        XCTAssertEqual(store.state.layout.windows(in: node), ["a", "c", "b"])
+        XCTAssertEqual(store.state.groups?[node]?.pair, ["a", "b"])
+    }
 }

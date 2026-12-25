@@ -34,6 +34,24 @@ extension MeldStore {
         commit(force: true)
     }
 
+    func reorderTab(_ id: String, to target: String) {
+        guard id != target, let node = state.layout.node(for: id),
+              state.layout.node(for: target) == node else { return }
+        let before = state
+        desktop.space.change { view in
+            view.layout.moveTab(id, to: target)
+            let tabs = view.layout.windows(in: node)
+            view.editGroup(node) { group in
+                if let pair = group.pair, pair.count == 2 {
+                    let ordered = tabs.filter(pair.contains)
+                    if ordered.count == 2 { group.pair = ordered }
+                }
+            }
+        }
+        guard state != before else { return }
+        commit()
+    }
+
     func toggleSplit(_ id: UUID) {
         guard let tile = state.project(in: canvas, hidden: hidden, gap: options.gap).tiles.first(where: { $0.id == id }),
               let neighbor = tile.windows.first(where: { $0 != tile.active }) else { return }
