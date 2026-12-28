@@ -6,9 +6,11 @@ Meld 是一个专注「窗口合并」的 macOS 菜单栏工具。你可以把�
 
 从 [GitHub Releases](https://github.com/elonehoo/meld/releases/latest) 下载 Universal DMG，打开后将 Meld 拖到「应用程序」。支持 macOS 14 及以上版本的 Apple Silicon 和 Intel Mac。
 
+0.0.2 需要手动安装一次带 Sparkle 的后续版本。之后 Meld 默认在后台检查 GitHub Releases，有新版时在菜单栏和控制面板提示。你可以在菜单栏点击「检查更新…」，也可以在「偏好设置 → 软件更新」关闭自动检查。只有确认更新后才会下载、安装并重启 Meld。
+
 ## 从源码运行
 
-Meld 支持 macOS 14 及以上版本。构建需要 Xcode 26 或更高版本，项目使用 SwiftPM，没有第三方依赖。
+构建需要 Xcode 26 或更高版本。SwiftPM 会下载 [Sparkle](https://github.com/sparkle-project/Sparkle)。本地开发构建停用软件更新，避免覆盖正在调试的应用。
 
 ```sh
 git clone https://github.com/elonehoo/meld.git
@@ -77,6 +79,18 @@ CONFIGURATION=release ./script/build_and_run.sh --build
 
 ## 发布版本
 
-更新 `Resources/Info.plist` 中的版本号和构建号，在 `.github/releases/<版本号>.md` 填写更新说明。将改动合入 `main` 后，在 GitHub Actions 中手动运行 Release，或推送与版本号匹配的 `vX.Y.Z` 标签。
+安装 [bumpr](https://github.com/elonehoo/bumpr) 并提交本地改动后，在 `main` 分支运行以下命令。
 
-Release 在 Avrea 的 macOS 环境中测试和编译，为应用和 DMG 签名，将 DMG 提交 Apple 公证并附上公证票据。验证通过后，GitHub Releases 会提供 DMG 和对应的 SHA-256 校验文件。
+```sh
+make release
+```
+
+在 bumpr 中用 ↑ ↓ 选择 `patch`、`minor`、`major`，或用 `custom` 输入更高的 `X.Y.Z` 正式版本号。按回车查看新版本和构建号，输入 `y` 才会发布。选择时按 Esc，或确认时直接按回车，都可以取消。
+
+确认后，脚本会将 `Resources/Info.plist` 中的版本号和递增的构建号一起提交，创建带注释的 `vX.Y.Z` 标签，并将 `main` 和该标签一起推送到 `origin`，触发 [Release 工作流](https://github.com/elonehoo/meld/actions/workflows/release.yml)。如果推送失败，脚本会保留本地提交和标签，并打印重试命令。
+
+Release 使用 Node.js 24 和 [changelogithub](https://github.com/made-in-common/changelogithub) 从上个稳定标签生成更新日志。日常提交使用 `feat:`、`fix:`、`perf:` 分别记录新功能、修复和性能改进。版本更新后，可以在本地运行 `python3 script/changelog.py .build/release-notes.md` 预览。
+
+Avrea 在 macOS 上运行测试，编译双架构应用，签名并公证 DMG。Sparkle 对最终 DMG 和嵌入同一份更新日志的 `appcast.xml` 签名。验证通过后，工作流一次性发布 DMG、SHA-256 校验文件和更新清单。应用读取 [最新正式版的更新清单](https://github.com/elonehoo/meld/releases/latest/download/appcast.xml)。
+
+GitHub Actions 使用加密凭据 `SPARKLE_PRIVATE_KEY` 为更新签名。本机钥匙串中的 Sparkle 账户名为 `com.elonehoo.Meld`。可用 `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account com.elonehoo.Meld -p` 核对公钥。私钥不得写入仓库。

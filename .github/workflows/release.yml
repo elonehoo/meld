@@ -13,8 +13,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  changelog:
     if: github.repository == 'elonehoo/meld' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Generate changelog with changelogithub
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 script/changelog.py release-notes.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: changelog
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    needs: changelog
     runs-on: avrea-macos-26-8-vcpu
     timeout-minutes: 50
     outputs:
@@ -31,14 +54,6 @@ jobs:
         id: version
         run: |
           version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Info.plist must contain a three-part version number"
-            exit 1
-          fi
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag must match Info.plist (v$version)"
-            exit 1
-          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "DMG=Meld-$version-Universal.dmg" >> "$GITHUB_ENV"
 
@@ -73,12 +88,23 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: script/notarize_dmg.sh "dist/$DMG"
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: changelog
+          path: dist
+      - name: Sign and verify the Sparkle feed and update
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: script/create_appcast.sh .build/distribution/Meld.app "dist/$DMG" dist/release-notes.md
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: signed-dmg
           path: |
             dist/Meld-*.dmg
             dist/Meld-*.dmg.sha256
+            dist/appcast.xml
+            dist/release-notes.md
           if-no-files-found: error
           retention-days: 3
 
@@ -110,9 +136,5 @@ jobs:
             echo "::error::$tag already points at another commit"
             exit 1
           fi
-          notes=(--generate-notes)
-          if [[ -f ".github/releases/$VERSION.md" ]]; then
-            notes=(--notes-file ".github/releases/$VERSION.md")
-          fi
-          gh release create "$tag" "dist/$dmg" "dist/$dmg.sha256" \
-            --target "$GITHUB_SHA" --title "Meld $VERSION" "${notes[@]}"
+          gh release create "$tag" "dist/$dmg" "dist/$dmg.sha256" dist/appcast.xml \
+            --target "$GITHUB_SHA" --title "Meld $VERSION" --notes-file dist/release-notes.md

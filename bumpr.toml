@@ -1,0 +1,8 @@
+# For a Sparkle release use script/bump_version.sh to advance CFBundleVersion too.
+auto = false
+
+[[files]]
+path = "Resources/Info.plist"
+label = "CFBundleShortVersionString"
+pattern = '<key>CFBundleShortVersionString</key>\s*<string>(?P<version>[0-9]+\.[0-9]+\.[0-9]+)</string>'
+semver = true
