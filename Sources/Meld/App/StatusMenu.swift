@@ -5,13 +5,21 @@ import MeldCore
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let store: MeldStore
+    private let updates: SoftwareUpdates?
     private var actions: [() -> Void] = []
 
-    init(_ store: MeldStore) {
+    init(_ store: MeldStore, updates: SoftwareUpdates?) {
         self.store = store
+        self.updates = updates
         super.init()
         item.button?.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: "Meld")
         item.button?.toolTip = "Meld"
+        updates?.onReminderChange = { [weak button = item.button] version in
+            let symbol = version == nil ? "square.on.square" : "square.and.arrow.down"
+            let label = version.map { "Meld \($0) 可用" } ?? "Meld"
+            button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            button?.toolTip = label
+        }
         item.menu = NSMenu()
         item.menu?.delegate = self
     }
@@ -86,6 +94,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             store?.page = .preferences
             store?.present()
         }
+        if let updates { menu.addItem(updates.makeMenuItem()) }
         menu.addItem(withTitle: "退出 Meld", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 

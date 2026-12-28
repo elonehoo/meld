@@ -29,17 +29,24 @@ STAGED="$TEMP_DIR/Meld.app"
 mkdir -p "$STAGED/Contents/MacOS" "$STAGED/Contents/Resources"
 cp "$PRODUCT" "$STAGED/Contents/MacOS/Meld"
 cp Resources/Info.plist "$STAGED/Contents/Info.plist"
+plutil -insert MeldUpdatesDisabled -bool true "$STAGED/Contents/Info.plist"
 if [[ ! -e .build/Meld.icns || script/icon.swift -nt .build/Meld.icns ]]; then
   swift script/icon.swift
   iconutil -c icns .build/Meld.iconset -o .build/Meld.icns
 fi
 cp .build/Meld.icns "$STAGED/Contents/Resources/"
+script/sparkle.sh embed "$STAGED" .build
+script/sparkle.sh sign "$STAGED" "$IDENTITY" --timestamp=none
 codesign --force --timestamp=none --sign "$IDENTITY" "$STAGED"
-codesign --verify --strict "$STAGED"
+codesign --verify --deep --strict "$STAGED"
 
 # Stop only this project’s instance, allowing it to restore its managed windows.
 for pid in $(pgrep -x Meld || true); do
   if [[ "$(ps -p "$pid" -o comm=)" == "$BIN" ]]; then
+    if [[ "$MODE" == --build || "$MODE" == build ]]; then
+      echo "Meld is running from $APP. Quit it before replacing that copy." >&2
+      exit 1
+    fi
     kill -TERM "$pid"
     for _ in {1..100}; do
       kill -0 "$pid" 2>/dev/null || break

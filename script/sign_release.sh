@@ -42,5 +42,8 @@ if [[ ! "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
   echo "Expected one valid Developer ID Application identity for the configured team." >&2
   exit 1
 fi
+if [[ "$target" == */Meld.app ]]; then
+  "$(dirname "$0")/sparkle.sh" sign "$target" "$identity" --timestamp
+fi
 codesign --force --timestamp --sign "$identity" "${options[@]}" "$target"
-codesign --verify --strict --all-architectures "$target"
+codesign --verify --deep --strict --all-architectures "$target"

@@ -20,6 +20,7 @@ swift script/icon.swift
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 iconutil -c icns .build/Meld.iconset -o "$app/Contents/Resources/Meld.icns"
 cp Resources/Info.plist "$app/Contents/"
+script/sparkle.sh embed "$app" .build/release-arm64
 xcrun lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/Meld"
 for arch in arm64 x86_64; do
   xcrun lipo "$app/Contents/MacOS/Meld" -verify_arch "$arch"

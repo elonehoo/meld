@@ -4,6 +4,7 @@ import SwiftUI
 @main @MainActor
 final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let store = MeldStore()
+    private lazy var updates = SoftwareUpdates.startIfConfigured()
     private var menu: StatusMenu?
     private var control: NSWindow?
     private var termination: DispatchSourceSignal?
@@ -26,7 +27,7 @@ final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.control?.orderOut(nil)
             self?.store.controlVisible = false
         }
-        menu = StatusMenu(store)
+        menu = StatusMenu(store, updates: updates)
         NSApp.mainMenu = StatusMenu.mainMenu()
         store.start()
         // A background update should leave the current app in front.
@@ -50,7 +51,7 @@ final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.isReleasedWhenClosed = false
             window.minSize = NSSize(width: 820, height: 560)
             window.delegate = self
-            let content = NSHostingView(rootView: ControlCenter(store: store))
+            let content = NSHostingView(rootView: ControlCenter(store: store).environment(updates))
             content.sizingOptions = [.minSize]
             window.contentView = content
             window.center()

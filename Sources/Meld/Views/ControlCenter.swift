@@ -85,6 +85,7 @@ struct ControlCenter: View {
 
 private struct MenuRail: View {
     let store: MeldStore
+    @Environment(SoftwareUpdates.self) private var updates: SoftwareUpdates?
     @State private var hover: Page?
 
     var body: some View {
@@ -116,6 +117,17 @@ private struct MenuRail: View {
                 .accessibilityAddTraits(page == store.page ? .isSelected : [])
             }
             Spacer()
+            if let updates, updates.availableVersion != nil {
+                Button(action: updates.check) {
+                    Label("有可用更新", systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(Color.iris)
+                .padding(.horizontal, 13).padding(.vertical, 9)
+                .disabled(!updates.canCheck)
+                .help(updates.actionTitle)
+            }
             Button { store.showingGuide = true } label: {
                 Label("使用指南", systemImage: "questionmark.circle").frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -128,6 +140,9 @@ private struct MenuRail: View {
                 Spacer()
                 Menu {
                     Button("关于 Meld") { NSApp.orderFrontStandardAboutPanel(nil) }
+                    if let updates {
+                        Button(updates.actionTitle, action: updates.check).disabled(!updates.canCheck)
+                    }
                     Button("退出 Meld") { NSApp.terminate(nil) }
                 } label: {
                     Image(systemName: "ellipsis.circle").frame(width: 20, height: 20)

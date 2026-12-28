@@ -29,6 +29,7 @@ private struct SettingsGroup<Content: View>: View {
 
 struct PreferencesPage: View {
     let store: MeldStore
+    @Environment(SoftwareUpdates.self) private var updates: SoftwareUpdates?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -83,8 +84,24 @@ struct PreferencesPage: View {
                         }
                     }
                 }
+                if let updates {
+                    SettingsGroup(title: "软件更新") {
+                        HStack {
+                            Toggle("自动检查更新", isOn: Binding(get: { updates.automaticallyChecks },
+                                                            set: updates.setAutomaticChecks))
+                            Spacer()
+                            Button(updates.actionTitle, action: updates.check).disabled(!updates.canCheck)
+                        }
+                        Text("从 GitHub Releases 检查新版。确认后才会下载、安装并重新打开 Meld。")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 HStack {
                     Text("Meld " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")).foregroundStyle(.secondary)
+                    if updates == nil {
+                        Text("此构建已停用软件更新").font(.callout).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button("退出 Meld") { NSApp.terminate(nil) }
                 }

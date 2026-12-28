@@ -14,6 +14,14 @@
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>LSUIElement</key><true/>
+  <key>SUFeedURL</key><string>https://github.com/elonehoo/meld/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>qNbW/mLmW1Ukz+67XAU4qsI2eGEZVnK1iLA3DeNW0iU=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><false/>
+  <key>SUAllowsAutomaticUpdates</key><false/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SURequireFeedBundleIdentifier</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAccessibilityUsageDescription</key><string>Meld 需要辅助功能权限才能移动和调整你选择的窗口。</string>
 </dict>
