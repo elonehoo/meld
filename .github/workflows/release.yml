@@ -31,7 +31,10 @@ jobs:
         id: version
         run: |
           version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Info.plist must contain a three-part version number"
+            exit 1
+          fi
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Tag must match Info.plist (v$version)"
             exit 1

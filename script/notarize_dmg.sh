@@ -10,7 +10,10 @@ xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID"
 unset APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD
 status="$(plutil -extract status raw "$result")"
 echo "Apple notarization $(plutil -extract id raw "$result") — $status"
-[[ "$status" == Accepted ]]
+if [[ "$status" != Accepted ]]; then
+  echo "The disk image did not pass Apple notarization." >&2
+  exit 1
+fi
 
 xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"
