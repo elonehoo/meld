@@ -14,8 +14,9 @@ struct DesktopView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let floating = store.items.filter { !store.managed.contains($0.id) }
-        let empty = store.managed.isEmpty
+        let managed = Set(store.managed)
+        let floating = store.items.filter { !managed.contains($0.id) }
+        let empty = managed.isEmpty
         let reserved = !floating.isEmpty && !empty ? 48.0 : 0
         GeometryReader { proxy in
             let bounds = CGRect(x: 18, y: 18 + reserved, width: max(0, proxy.size.width - 36),

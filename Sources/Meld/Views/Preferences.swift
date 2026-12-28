@@ -38,6 +38,11 @@ struct PreferencesPage: View {
                     Text("退出时始终将窗口放回原位。窗口组记录只保留在本机。")
                         .font(.callout).foregroundStyle(.secondary)
                     Divider()
+                    Toggle("调度中心只显示每组的当前标签", isOn: store.option(\.singleWindowInMissionControl))
+                    Text("切换时隐藏后台 App，不把窗口最小化到 Dock。分栏时保留两个窗口。如果 App 还有其他独立窗口，调度中心可能显示多个窗口。")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Divider()
                     Toggle("在窗口面板预览窗口内容", isOn: Binding(get: { store.options.previews },
                                                              set: { store.setPreviews($0) }))
                         .disabled(!store.authorized)

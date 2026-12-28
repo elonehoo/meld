@@ -29,7 +29,8 @@ final class MeldApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu = StatusMenu(store)
         NSApp.mainMenu = StatusMenu.mainMenu()
         store.start()
-        show()
+        // A background update should leave the current app in front.
+        if !CommandLine.arguments.contains("--background") { show() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

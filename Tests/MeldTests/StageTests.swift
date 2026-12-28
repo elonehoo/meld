@@ -99,6 +99,17 @@ final class StageTests: XCTestCase {
         XCTAssertFalse(options.dragMerge)
         XCTAssertTrue(options.requireOption)
         XCTAssertFalse(options.restore)
+        XCTAssertFalse(options.singleWindowInMissionControl)
         XCTAssertNil(options.pictures)
+    }
+
+    func testMissionControlPreferenceDefaultsOffAndPersistsChanges() throws {
+        var options = Options()
+        XCTAssertFalse(options.singleWindowInMissionControl)
+        for enabled in [true, false] {
+            options.singleWindowInMissionControl = enabled
+            let data = try JSONEncoder().encode(options)
+            XCTAssertEqual(try JSONDecoder().decode(Options.self, from: data), options)
+        }
     }
 }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// Transparent title bar of a nonactivating group panel. Only the host moves
+/// Title bar of a nonactivating group panel. Only the host moves
 /// the frame, so all members can follow the same screen-space displacement.
 @MainActor
 final class GroupHeader: NSView, NSViewToolTipOwner {
@@ -67,6 +67,9 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
+        clipsToBounds = true
+        if let layer { StripTone.roundHeader(layer) }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("窗口组")
@@ -102,8 +105,14 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     }
 
     private var bar: CGRect { bounds }
-    var needsBackdrop = false {
-        didSet { if oldValue != needsBackdrop { needsDisplay = true } }
+    /// Tracks a persistent overlap for panel placement and retries.
+    var needsBackdrop = false
+
+    private func tabRect(x: CGFloat, width: CGFloat) -> CGRect {
+        // Leave the top resize handle clear, even on the drag preview.
+        // A compressed strip still needs room for the 18-point app icon.
+        let inset = min(GroupFrame.hold, max(0, (bar.height - 20) / 2))
+        return CGRect(x: x, y: bar.minY + inset, width: width, height: bar.height - 2 * inset)
     }
 
     fileprivate func arrange() {
@@ -118,8 +127,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
         let shown = items.filter { visible.contains($0.id) }
         let width = min(190, floor(available / CGFloat(max(1, shown.count))))
         for (i, item) in shown.enumerated() {
-            cells.append((.tab(item.id), CGRect(x: 26 + CGFloat(i) * width, y: bar.midY - 12,
-                                                 width: max(0, width - 2), height: 24)))
+            cells.append((.tab(item.id), tabRect(x: 26 + CGFloat(i) * width, width: max(0, width - 2))))
         }
         for (i, control) in controls.enumerated() {
             cells.append((control, CGRect(x: start + CGFloat(i) * 27, y: bar.midY - 12, width: 26, height: 24)))
@@ -185,19 +193,11 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        // An app casts its shadow on the strip and has a line around it. Cover
-        // both, so that the two look like one window, and the app as well if
-        // it refuses to leave the strip.
+        // The app can still cover the strip while a resize is pending. Paint
+        // the full height from the first frame, before overlap checks run.
         let tone = NSColor(cgColor: StripTone.color(for: effectiveAppearance)) ?? .windowBackgroundColor
         tone.setFill()
-        if needsBackdrop {
-            bounds.fill()
-        } else {
-            CGRect(x: 0, y: 0, width: bounds.width, height: min(StripTone.shaded, bounds.height)).fill()
-            // Keep the rest hit-testable, including the space used to drag.
-            tone.withAlphaComponent(0.025).setFill()
-            CGRect(x: 0, y: StripTone.shaded, width: bounds.width, height: max(0, bounds.height - StripTone.shaded)).fill()
-        }
+        bounds.fill()
         draw(.grip, in: CGRect(x: 0, y: bar.midY - 12, width: 26, height: 24))
         if let drag = tabDrag {
             for cell in cells {
@@ -206,8 +206,7 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
             }
             if tearing {
                 for (index, id) in drag.originalOrder.enumerated() {
-                    let rect = CGRect(x: drag.startX + CGFloat(index) * drag.slotWidth,
-                                      y: bar.midY - 12, width: drag.tabWidth, height: 24)
+                    let rect = tabRect(x: drag.startX + CGFloat(index) * drag.slotWidth, width: drag.tabWidth)
                     if id == drag.id, let ctx = NSGraphicsContext.current?.cgContext {
                         ctx.saveGState()
                         ctx.setAlpha(0.35)
@@ -219,11 +218,10 @@ final class GroupHeader: NSView, NSViewToolTipOwner {
                 }
             } else {
                 for (index, id) in drag.order.enumerated() where id != drag.id {
-                    let rect = CGRect(x: drag.startX + CGFloat(index) * drag.slotWidth,
-                                      y: bar.midY - 12, width: drag.tabWidth, height: 24)
+                    let rect = tabRect(x: drag.startX + CGFloat(index) * drag.slotWidth, width: drag.tabWidth)
                     draw(.tab(id), in: rect)
                 }
-                let floating = CGRect(x: drag.currentX, y: bar.midY - 12, width: drag.tabWidth, height: 24)
+                let floating = tabRect(x: drag.currentX, width: drag.tabWidth)
                 drawFloatingTab(drag.id, in: floating)
             }
             return
@@ -546,6 +544,7 @@ final class StillHeader: NSView {
         source = GroupHeader(copying: header)
         super.init(frame: header.frame)
         wantsLayer = true
+        StripTone.roundHeader(cover)
         layer?.addSublayer(cover)
     }
 
@@ -574,7 +573,7 @@ final class StillHeader: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cover.backgroundColor = StripTone.color(for: effectiveAppearance)
-        cover.frame = CGRect(x: 0, y: 0, width: bounds.width, height: StripTone.shaded)
+        cover.frame = bounds
         for (part, layer) in parts where !cells.contains(where: { $0.part == part }) {
             layer.removeFromSuperlayer()
             parts[part] = nil

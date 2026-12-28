@@ -168,8 +168,9 @@ private struct GroupsPage: View {
                     Text("窗口").fontWeight(.medium)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
+                            let managed = Set(store.managed)
                             ForEach(store.items) { item in
-                                let grouped = store.managed.contains(item.id)
+                                let grouped = managed.contains(item.id)
                                 Button {
                                     if grouped {
                                         store.detach(item.id)

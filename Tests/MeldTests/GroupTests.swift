@@ -148,6 +148,41 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(result.maxX, frame.maxX)
     }
 
+    @MainActor func testHeaderAndDragPreviewCoverTheFullStripBeforeAndAfterOverlapChecks() throws {
+        let header = GroupHeader(frame: CGRect(x: 0, y: 0, width: 700, height: GroupFrame.header))
+        let preview = StillHeader(copying: header)
+        let layer = try XCTUnwrap(header.layer)
+        let cover = try XCTUnwrap(preview.layer?.sublayers?.first)
+        XCTAssertTrue(layer.masksToBounds)
+        for part in [layer, cover] {
+            XCTAssertEqual(part.maskedCorners, [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+            XCTAssertEqual(part.cornerRadius, GroupFrame.radius)
+            XCTAssertEqual(part.cornerCurve, .continuous)
+        }
+        for height in [GroupFrame.header, 22] {
+            let size = CGSize(width: 700, height: height)
+            header.setFrameSize(size)
+            preview.setFrameSize(size)
+            preview.layoutSubtreeIfNeeded()
+            XCTAssertEqual(cover.frame, preview.bounds)
+            XCTAssertEqual(cover.backgroundColor, StripTone.color(for: header.effectiveAppearance))
+            for covered in [false, true] {
+                header.needsBackdrop = covered
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 700, pixelsHigh: Int(height),
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0, bitsPerPixel: 0))
+                let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = context
+                header.draw(header.bounds)
+                NSGraphicsContext.restoreGraphicsState()
+                let bottom = try XCTUnwrap(bitmap.colorAt(x: 350, y: 1))
+                XCTAssertEqual(bottom.alphaComponent, 1)
+                XCTAssertEqual(bitmap.colorAt(x: 350, y: Int(height) - 2), bottom)
+            }
+        }
+    }
+
     @MainActor func testGroupHeaderDragsTabsToReorderAndTearOff() throws {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 38),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -216,6 +251,14 @@ final class GroupTests: XCTestCase {
         header.mouseDown(with: try event(.leftMouseDown, at: center(slot: 2)))
         header.mouseUp(with: try event(.leftMouseUp, at: center(slot: 2)))
         XCTAssertEqual(selected, ["c"])
+
+        // Both edges of the taller tab select it instead of moving the group.
+        for y in [CGFloat(4), header.bounds.height - 4] {
+            let edge = CGPoint(x: center(slot: 0).x, y: y)
+            header.mouseDown(with: try event(.leftMouseDown, at: edge))
+            header.mouseUp(with: try event(.leftMouseUp, at: edge))
+        }
+        XCTAssertEqual(selected, ["c", "a", "a"])
     }
 
     @MainActor func testReorderingTabsUpdatesStoreAndSplitPairOrder() throws {

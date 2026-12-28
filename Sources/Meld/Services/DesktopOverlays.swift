@@ -109,7 +109,7 @@ final class DesktopOverlays {
         p.setFrame(frame, display: false)
         p.contentView = NSHostingView(rootView:
             RoundedRectangle(cornerRadius: 13).fill(Color.indigo.opacity(0.24))
-                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.9), lineWidth: 2) }
+                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(.indigo.opacity(0.9), lineWidth: 2) }
                 .overlay {
                     Label(label, systemImage: "square.on.square")
                         .font(.headline).padding(.horizontal, 18).padding(.vertical, 10)
@@ -121,6 +121,22 @@ final class DesktopOverlays {
     }
 
     func hidePreview() { highlight?.orderOut(nil); highlight = nil }
+
+    func showPendingDrop(in pane: CGRect) {
+        guard highlight == nil else { return }
+        let frame = CGRect(x: pane.midX - 92, y: pane.maxY - 66, width: 184, height: 46)
+        let p = panel(frame, interactive: false)
+        p.animationBehavior = .none
+        p.contentView = NSHostingView(rootView:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在合并窗口…")
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(.regularMaterial, in: Capsule()))
+        p.orderFrontRegardless()
+        highlight = p
+    }
 
     func flash(_ text: String, on display: Display) {
         hud?.orderOut(nil)

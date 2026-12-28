@@ -7,6 +7,15 @@ let number = Int(CommandLine.arguments[1])!
 let work = CommandLine.arguments.count > 2 ? Double(CommandLine.arguments[2])! : 0
 var windows = [NSWindow]()
 if work > 0 {
+    // The benchmark sends one byte to simulate an unresponsive app on demand.
+    DispatchQueue.global().async {
+        if !FileHandle.standardInput.readData(ofLength: 1).isEmpty {
+            DispatchQueue.main.async {
+                Thread.sleep(forTimeInterval: 2)
+                FileHandle.standardOutput.write(Data(String(ProcessInfo.processInfo.systemUptime).utf8))
+            }
+        }
+    }
     for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
         NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in Thread.sleep(forTimeInterval: work) }
     }
@@ -15,7 +24,7 @@ for i in 0..<number {
     let frame = NSRect(x: 65 + i * 320, y: 80 + i * 180, width: 290, height: 140)
     let window = NSWindow(contentRect: frame, styleMask: [.titled, .miniaturizable, .closable, .resizable],
                           backing: .buffered, defer: false)
-    window.title = number == 1 ? "文稿" : "笔记 \(i + 1)"
+    window.title = number == 1 ? (CommandLine.arguments.dropFirst(3).first ?? "文稿") : "笔记 \(i + 1)"
     let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
     view.wantsLayer = true
     view.layer?.backgroundColor = (number == 1 ? NSColor.systemBlue : NSColor.systemTeal).withAlphaComponent(0.06).cgColor

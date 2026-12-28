@@ -54,15 +54,20 @@ enum Live {
         guard WindowAccess.trusted else { throw Failure(description: "Terminal lacks Accessibility permission") }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1])
         let benchmark = ProcessInfo.processInfo.environment["MELD_CHECK_PERFORMANCE"] == "1"
+        let stall = Pipe(), resumed = Pipe()
         var fixtures = [Process]()
         defer { for p in fixtures where p.isRunning { p.terminate() } }
-        for index in 1...2 {
+        func launch(_ index: Int, title: String? = nil) throws {
             let process = Process()
             process.executableURL = directory.appendingPathComponent("Fixture\(index).app/Contents/MacOS/Fixture")
-            process.arguments = [String(index)] + (benchmark && index == 2 ? ["0.03"] : [])
+            let slow = benchmark && index == 2
+            if slow { process.standardInput = stall; process.standardOutput = resumed }
+            process.arguments = [String(index), slow ? "0.03" : "0"] + (title.map { [$0] } ?? [])
             try process.run()
             fixtures.append(process)
         }
+        try launch(1)
+        try launch(2)
         let pids = Set(fixtures.map(\.processIdentifier))
         let suite = "Meld.Check.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -84,7 +89,9 @@ enum Live {
             let excluded = NSWorkspace.shared.runningApplications.filter {
                 !pids.contains($0.processIdentifier)
             }.compactMap(\.bundleIdentifier)
-            return store.access.scan(excluding: Set(excluded)).filter { pids.contains($0.pid) && $0.onScreen }
+            // Apply the same exclusions to observer-driven refreshes.
+            store.options.excluded = Set(excluded)
+            return store.access.scan(excluding: store.options.excluded).filter { pids.contains($0.pid) && $0.onScreen }
         }
         var windows = [ManagedWindow]()
         for _ in 0..<30 {
@@ -102,11 +109,11 @@ enum Live {
             guard let plan = store.arrangement.plans[main.id], !plan.targets.isEmpty else { return false }
             return plan.targets.allSatisfy { id, rect in store.access.currentFrame(id) == rect }
         }
-        func wait(_ seconds: Double = 0.4, until ready: () -> Bool) -> Bool {
+        func wait(_ seconds: Double = 0.4, every interval: Double = 0.002, until ready: () -> Bool) -> Bool {
             let deadline = Date(timeIntervalSinceNow: seconds)
             repeat {
                 if ready() { return true }
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: interval))
             } while Date() < deadline
             return false
         }
@@ -148,7 +155,7 @@ enum Live {
         guard let node = store.state.groupID(for: first), let shell = store.overlays.groups[node] else {
             throw Failure(description: "No group panel")
         }
-        try require(panelCoversOnlyBackground(shell, ids: [first], hidden: [other]),
+        try require(wait(1) { panelCoversOnlyBackground(shell, ids: [first], hidden: [other]) },
                     "Active window above the physical container, other app behind it")
         let origin = shell.frame
         try require(origin.width < main.usable.width && origin.contains(store.access.currentFrame(first)!),
@@ -263,8 +270,60 @@ enum Live {
                 shell.shell.resize?(CGRect(x: base.minX, y: base.minY + CGFloat(amount),
                                            width: base.width - CGFloat(amount), height: base.height - CGFloat(amount)), finished)
             }
+            // Drop the slow app's other window over the active app and tab strip.
+            // Observe actual WindowServer frames without driving any Meld refresh.
+            let companion = windows.first { $0.pid == fixtures[0].processIdentifier }!.id
+            store.select(companion, activate: true)
+            let target = GroupFrame.content(in: base)
+            let strip = bar.frame
+            let dropped = CGRect(x: base.minX + 30, y: base.midY.rounded(.up),
+                                 width: floor(base.width / 2), height: floor(base.height / 2))
+            let source = dropped.offsetBy(dx: 80, dy: -45)
+            let point = CGPoint(x: dropped.minX + 60, y: dropped.maxY - 15)
+            var candidate = WindowDrag(id: untouched, start: CGPoint(x: point.x + 80, y: point.y - 45), original: source)
+            try require(store.access.setFrame(source, for: untouched) == source &&
+                        store.access.setFrame(dropped, for: untouched) == dropped, "Move the floating window over the group")
+            store.access.raise(untouched, activate: true)
+            try require(wait(1, every: 0.01) {
+                candidate.observe(point, frame: store.access.liveFrame(untouched))
+                return candidate.moving && store.access.focusedID() == untouched
+            }, "The dragged window is in front")
+            try stall.fileHandleForWriting.write(contentsOf: Data([1]))
+            try require(wait { store.access.currentFrame(untouched) == nil }, "The dragged app is unresponsive for two seconds")
+            let clock = ProcessInfo.processInfo
+            let release = clock.systemUptime
+            store.monitor.merge(candidate, with: companion, on: main)
+            let elapsed = clock.systemUptime - release
+            print(String(format: "PERF drop handler %.2f ms", elapsed * 1000))
+            try require(elapsed < 0.5, "The drop handler returns while the app is busy")
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5 - elapsed))
+            let keptGroup = store.state.group(id: node)?.active == companion && shell.header.displayedTabOrder == [first, other] &&
+                shell.frame == base && bar.frame == strip && store.access.liveFrame(companion) == target
+            var aligned: TimeInterval?
+            let joined = wait(3, every: 0.01) {
+                guard store.access.liveFrame(untouched) == target else { return false }
+                if aligned == nil { aligned = clock.systemUptime }
+                return store.state.group(id: node)?.active == untouched && shell.header.displayedTabOrder == [first, other, untouched] &&
+                    shell.frame == base && bar.frame == strip && store.access.focusedID() == untouched
+            }
+            let done = clock.systemUptime
+            guard let wake = Double(String(decoding: resumed.fileHandleForReading.availableData, as: UTF8.self)) else {
+                throw Failure(description: "Missing app wake time")
+            }
+            print(String(format: "PERF drop to alignment %.2f ms, wake to selection %.2f ms",
+                         ((aligned ?? done) - release) * 1000, (done - wake) * 1000))
+            try require(keptGroup, "Keep the original tabs, selection and frame while the new app is busy")
+            try require(joined && done - wake <= 0.65, "Align and activate the new tab within 650 ms of recovery")
+
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+            try require(store.access.setFrame(dropped, for: untouched) == dropped, "Simulate a late resize over the tab strip")
+            try require(wait(0.6, every: 0.01) {
+                store.access.liveFrame(untouched) == target && shell.frame == base && bar.frame == strip &&
+                    store.state.group(id: node)?.active == untouched
+            }, "Repair a late resize within 600 ms without moving the group")
             store.dissolveAll()
-            try require(originals.allSatisfy { store.access.currentFrame($0.key) == $0.value }, "Restore benchmark windows")
+            try require(store.access.currentFrame(untouched) == source &&
+                        [first, other].allSatisfy { store.access.currentFrame($0) == originals[$0] }, "Restore benchmark windows")
             return
         }
         shell.header.hold?(true)
@@ -320,7 +379,7 @@ enum Live {
             throw Failure(description: "Tab controls missing from Accessibility")
         }
         try require(tabs[1].accessibilityPerformPress(), "Selecting the second tab through its button")
-        try require(panelCoversOnlyBackground(shell, ids: [other], hidden: [first]) &&
+        try require(wait(1) { panelCoversOnlyBackground(shell, ids: [other], hidden: [first]) } &&
                     store.overlays.groups[node] === shell && matchesPlan() && shell.frame == adjusted && headerAccessible(),
                     "Switching apps keeps the same physical frame and foreground content")
         try capture("tabs", panel: shell, children: [other].compactMap(store.access.number), pids: pids)
@@ -360,7 +419,17 @@ enum Live {
         let lost = shell.frame.offsetBy(dx: 40, dy: 0)
         try require(outOfSight(first, other) && wait(3) { !store.resizing } && matchesPlan() && shell.frame == lost,
                     "A drag without a mouse-up still brings the apps back")
-        store.attachWindow(untouched, to: first, activate: true)
+        let original = originals[untouched]!
+        let drag = WindowDrag(id: untouched, start: CGPoint(x: original.midX, y: original.maxY - 16), original: original)
+        let start = ProcessInfo.processInfo.systemUptime
+        store.monitor.merge(drag, with: first, on: main)
+        try require(wait(1) {
+            guard let target = store.arrangement.plans[main.id]?.targets[untouched] else { return false }
+            return store.state.group(id: node)?.active == untouched && store.access.publishedFrame(untouched) == target
+        }, "The third window aligns with the group and becomes active")
+        print(String(format: "PERF drop to alignment and selection %.2f ms",
+                     (ProcessInfo.processInfo.systemUptime - start) * 1000))
+        try require(matchesPlan(), "The third window joins the group")
         shell.header.select?(other)
         shell.header.toggleSplit?()
         shell.header.select?(untouched)
@@ -396,5 +465,46 @@ enum Live {
         try require(readFixtures().first?.id == other, "Tab selection changes the actual window order")
         store.dissolveAll()
         try require(originals.allSatisfy { store.access.currentFrame($0.key) == $0.value }, "Restore all three original frames")
+
+        // Simulate an update that restarts the single-window app with a new title.
+        let old = windows.first { $0.pid == fixtures[0].processIdentifier }!
+        let companion = old.id == first ? other : first
+        store.attachWindow(old.id, to: companion, activate: true)
+        guard let group = store.state.groupID(for: old.id) else { throw Failure(description: "Missing restart group") }
+        store.toggleSplit(group)
+        guard let pane = store.arrangement.plans[main.id]?.targets[old.id] else { throw Failure(description: "Missing pane") }
+        fixtures[0].terminate()
+        try require(wait(2) { !fixtures[0].isRunning }, "The grouped app has quit")
+        store.receive(readFixtures())
+        try require(store.window(old.id) == nil && store.state.groupID(for: old.id) == group,
+                    "Keep the absent app's place in the group")
+        let updatedTitle = "更新后的文稿"
+        try launch(1, title: updatedTitle)
+        try require(wait(3, every: 0.1) {
+            store.refresh()
+            guard let fresh = store.windows.first(where: { $0.pid == fixtures.last?.processIdentifier }),
+                  fresh.id != old.id, fresh.title == updatedTitle else { return false }
+            return store.state.group(id: group)?.windows == [companion, fresh.id] &&
+                store.state.group(id: group)?.pair == [companion, fresh.id] &&
+                store.access.currentFrame(fresh.id) == pane && matchesPlan()
+        }, "Relaunched app rejoins the same group in its original split pane")
+
+        // Exercise the production start/stop path with isolated preferences.
+        // A fresh store has no AX records, snapshots or cached layout.
+        let saved = store.state.group(id: group)
+        let targets = store.arrangement.plans[main.id]?.targets
+        store.stop()
+        let reopened = MeldStore(defaults: defaults)
+        reopened.options.excluded = store.options.excluded
+        reopened.start()
+        defer { reopened.stop() }
+        let recovered = wait(3, every: 0.1) {
+            guard let expected = targets, expected.count == 2,
+                  reopened.desktops[main.id]?.state.group(id: group) == saved,
+                  reopened.arrangement.plans[main.id]?.targets == expected,
+                  reopened.overlays.groups[group]?.isVisible == true else { return false }
+            return expected.allSatisfy { reopened.access.currentFrame($0.key) == $0.value }
+        }
+        try require(recovered, "Reopening Meld restores the saved group, tabs and both split panes")
     }
 }

@@ -145,10 +145,11 @@ final class GroupPanel: NSPanel {
             guard !Task.isCancelled, let self, self.isVisible, let store = self.store,
                   store.authorized, !store.stopped, !store.resizing, !store.monitor.tracking,
                   store.arrangement.plans[display.id]?.groups[groupID] == group else { return }
-            if NSEvent.pressedMouseButtons & 1 == 0 {
+            let settling = store.monitor.settlingID.map(visible.contains) ?? false
+            if NSEvent.pressedMouseButtons & 1 == 0, !settling {
                 self.header.needsBackdrop = store.arrangement.protectHeader(groupID, on: display.id)
                 if self.header.needsBackdrop {
-                    if store.arrangement.fitAboveBottom(group, on: display) {
+                    if store.arrangement.fitAboveBottom(group, on: display, hidden: store.access.hiddenIDs) {
                         store.apply(display)
                         return
                     }
@@ -590,8 +591,6 @@ final class StripCorners: NSView {
 /// One even tone. Glass looks the same here, since it would lie on the opaque
 /// background of its own window, but costs milliseconds for each new position.
 final class StripTone: NSView {
-    /// The part of the strip that an app next to it casts its shadow on.
-    static let shaded: CGFloat = 20
     private let radius: CGFloat
 
     init(radius: CGFloat) {
@@ -601,6 +600,13 @@ final class StripTone: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("StripTone is created programmatically") }
+
+    /// Both the live strip and its drag preview meet the app on a straight edge.
+    static func roundHeader(_ layer: CALayer) {
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = GroupFrame.radius
+        layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+    }
 
     static func color(for appearance: NSAppearance) -> CGColor {
         let tone: CGFloat = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.269 : 0.89

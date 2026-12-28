@@ -4,6 +4,59 @@ import MeldCore
 import XCTest
 
 final class DragTests: XCTestCase {
+    func testShortTitleDragCanAcquireOptionAfterItStarts() {
+        let frame = CGRect(x: 2054, y: 10, width: 1772, height: 2102)
+        let start = CGPoint(x: 2265, y: 2100)
+        let end = CGPoint(x: start.x - 21, y: start.y - 73)
+        var drag = WindowDrag(id: "source", start: start, original: frame)
+        drag.observe(end, frame: frame.offsetBy(dx: -21, dy: -73))
+        XCTAssertTrue(drag.moving)
+        XCTAssertFalse(drag.canMerge(dragMerge: true, requireOption: true, optionPressed: false))
+        XCTAssertTrue(drag.canMerge(dragMerge: true, requireOption: true, optionPressed: true))
+        let zone = MergeZone(display: CGRect(x: 0, y: 0, width: 3840, height: 2160),
+                                target: frame, requiresOption: true)
+        XCTAssertNil(zone.previewDrag(at: end, option: false))
+        XCTAssertEqual(zone.previewDrag(at: end, option: true), end)
+        XCTAssertFalse(drag.hovering("group", at: 1))
+        XCTAssertTrue(drag.hovering("group", at: 1.4))
+        XCTAssertFalse(drag.hovering(nil, at: 1.5))
+    }
+
+    func testHoverAdjustmentIsLimitedToEligibleScreenEdges() {
+        let area = CGRect(x: -1440, y: -200, width: 1440, height: 900)
+        let zone = MergeZone(display: area, target: area.insetBy(dx: 10, dy: 10), requiresOption: false)
+        XCTAssertNil(zone.previewDrag(at: CGPoint(x: -5, y: 400), option: true))
+        XCTAssertNil(zone.previewDrag(at: CGPoint(x: -550, y: 400), option: false))
+        XCTAssertEqual(zone.previewDrag(at: CGPoint(x: -12, y: 680), option: false),
+                       CGPoint(x: -40, y: 660))
+        XCTAssertEqual(zone.previewDrag(at: CGPoint(x: -1428, y: -185), option: true),
+                       CGPoint(x: -1400, y: -160))
+    }
+
+    func testOnlyModifyReleaseInsideConfirmedTargetWithRequiredModifier() {
+        let release = MergeZone(display: CGRect(x: 0, y: 0, width: 3840, height: 2160),
+                                   target: CGRect(x: 2058, y: 10, width: 1772, height: 2140),
+                                   requiresOption: true)
+        let end = CGPoint(x: 3829, y: 1450)
+        XCTAssertNil(release.finalDrag(at: end, option: false))
+        XCTAssertNil(release.finalDrag(at: CGPoint(x: 3831, y: 1450), option: true))
+        XCTAssertEqual(release.finalDrag(at: end, option: true), CGPoint(x: 3740, y: 1450))
+        let interior = CGPoint(x: 3079, y: 1380)
+        XCTAssertEqual(release.finalDrag(at: interior, option: true), interior)
+    }
+
+    func testUnmodifiedInteriorDragAndAdjacentDisplayAreUntouched() {
+        let screen = CGRect(x: -1440, y: -200, width: 1440, height: 900)
+        let release = MergeZone(display: screen, target: screen.insetBy(dx: -20, dy: -20),
+                                   requiresOption: false)
+        XCTAssertNil(release.finalDrag(at: CGPoint(x: -600, y: 300), option: false))
+        XCTAssertNil(release.finalDrag(at: CGPoint(x: 2, y: 250), option: true))
+        XCTAssertEqual(release.finalDrag(at: CGPoint(x: -1435, y: 685), option: false),
+                       CGPoint(x: -1340, y: 600))
+        XCTAssertEqual(release.finalDrag(at: CGPoint(x: -10, y: -191), option: true),
+                       CGPoint(x: -100, y: -100))
+    }
+
     private let original = CGRect(x: 10, y: 10, width: 480, height: 300)
     private let down = CGPoint(x: 116, y: 294)
     private let point = CGPoint(x: 716, y: 254)
@@ -65,6 +118,34 @@ final class DragTests: XCTestCase {
         var state = GroupState()
         state.merge(ids)
         return Plan(state: state, bounds: original, visible: Set(ids), inset: 0)
+    }
+
+    @MainActor func testCrossDisplayDropJoinsGroupImmediatelyUsingOnlyCachedWindows() throws {
+        let suite = "com.elonehoo.Meld.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MeldStore(defaults: defaults)
+        let left = Display.example.frame.offsetBy(dx: -Display.example.frame.width, dy: 0)
+        let destination = Display(id: "left", name: "Left", frame: left, usable: left)
+        store.displays = [.example, destination]
+        let target = item("target", frame: original.offsetBy(dx: -500, dy: 0))
+        let peer = item("peer", frame: target.frame)
+        let dragged = ManagedWindow(id: "dragged", pid: 7, bundleID: "app", appName: "App", title: "Doc",
+                                    frame: original, minimized: false, onScreen: true, tabTitles: ["Doc", "Doc 2"])
+        let other = item("other", frame: original)
+        store.windows = [dragged, target, peer, other]
+        var desk = Desktop()
+        desk.state.merge([target.id, peer.id])
+        store.desktops = [destination.id: desk]
+        let drag = WindowDrag(id: dragged.id, start: down, original: original)
+
+        store.monitor.merge(drag, with: target.id, on: destination)
+
+        XCTAssertEqual(store.selected, destination.id)
+        XCTAssertEqual(store.managed, [target.id, peer.id, dragged.id])
+        XCTAssertEqual(store.activeGroupTarget, dragged.id)
+        XCTAssertEqual(store.available(on: .example), [other])
+        XCTAssertEqual(store.windows, [dragged, target, peer, other])
     }
 
     func testEdgesAndCornersRemainResizableWithoutDragMerge() throws {

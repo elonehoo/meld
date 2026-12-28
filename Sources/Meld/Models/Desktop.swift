@@ -74,37 +74,79 @@ struct Reference: Codable, Equatable {
         app = window.bundleID
         titleDigest = Data(SHA256.hash(data: Data(window.title.utf8)))
     }
-
-    // Reconnect only unique matches. Do not rearrange an unrelated window just
-    // because it belongs to the same app as a document that is now closed.
-    static func matches(_ known: [String: Reference], windows: [ManagedWindow]) -> [String: String] {
-        let current = Set(windows.map(\.id))
-        let available = windows.filter { known[$0.id] == nil }
-        var mapping: [String: String] = [:]
-        for (old, ref) in known where !current.contains(old) {
-            let candidates = available.filter { $0.bundleID == ref.app && Reference($0) == ref }
-            if candidates.count == 1 && known.values.filter({ $0 == ref }).count == 1 {
-                mapping[old] = candidates[0].id
-            }
-        }
-        return mapping
-    }
 }
 
 struct Desktop: Codable, Equatable {
     var state = GroupState()
     var references = [String: Reference]()
 
-    mutating func reconnect(_ windows: [ManagedWindow]) {
-        let mapping = Reference.matches(references, windows: windows)
-        for (old, new) in mapping { references[new] = references.removeValue(forKey: old) }
+    /// A scan can arrive before an app has reopened any of its windows. Keep
+    /// missing slots intact and try again as new windows become available.
+    @discardableResult
+    mutating func reconnect(_ visible: [ManagedWindow], currentIDs: Set<String>? = nil,
+                            managed: Set<String> = [], snapshots: [String: WindowSnapshot] = [:],
+                            targets: [String: CGRect] = [:]) -> [String: String] {
+        let visibleIDs = Set(visible.map(\.id))
+        let present = currentIDs ?? visibleIDs
+        let members = Set(state.ids)
+        let missing = members.subtracting(present)
+        guard !missing.isEmpty else { return [:] }
+        let candidates = visible.filter { !members.contains($0.id) && !managed.contains($0.id) }
+        guard !candidates.isEmpty else { return [:] }
+
+        // A native tab switch has stronger evidence than an application match.
+        // Minimized windows and windows on other Spaces still own their slots.
+        let withCompanion = TabReplacement.eligibleMissing(in: state, currentIDs: visibleIDs)
+            .filter(missing.contains)
+        var mapping = TabReplacement.matches(missing: withCompanion, candidates: candidates,
+                                             snapshots: snapshots, targets: targets)
+        var taken = Set(mapping.values)
+        // A stale reference on a different Space must not block the same
+        // app from returning to a group whose other members are visible.
+        let anchored = Set(withCompanion)
+        let local = references.filter { anchored.contains($0.key) || visibleIDs.contains($0.key) }
+        for group in state.groups {
+            if group.windows.contains(where: present.contains), !group.windows.contains(where: visibleIDs.contains) {
+                continue
+            }
+            for old in group.windows where missing.contains(old) && mapping[old] == nil {
+                guard let ref = references[old] else { continue }
+                let previous = snapshots[old]
+                let options = candidates.filter {
+                    $0.bundleID == ref.app && !taken.contains($0.id) &&
+                        previous?.samePIDPeers.contains($0.id) != true
+                }
+                guard !options.isEmpty else { continue }
+                let known = anchored.contains(old) ? local : references
+                let exact = options.filter { Reference($0) == ref }
+                let match: ManagedWindow
+                if exact.count == 1, known.values.filter({ $0 == ref }).count == 1 {
+                    match = exact[0]
+                } else {
+                    // Only use the app alone for a one-to-one match after a
+                    // relaunch. Older versions also saved temporary pid:UUIDs.
+                    guard options.count == 1, known.values.filter({ $0.app == ref.app }).count == 1,
+                          visible.filter({ $0.bundleID == ref.app }).count == 1 else { continue }
+                    let oldPID = previous?.pid ?? old.split(separator: ":").first.flatMap { pid_t($0) }
+                    guard oldPID != options[0].pid || (previous == nil && old.contains("-")) else { continue }
+                    match = options[0]
+                }
+                if previous?.pid == match.pid, !anchored.contains(old) { continue }
+                mapping[old] = match.id
+                taken.insert(match.id)
+            }
+        }
+        guard !mapping.isEmpty else { return [:] }
         state.reconnect(mapping)
+        remember(visible)
+        return mapping
     }
 
     mutating func remember(_ windows: [ManagedWindow]) {
         let keys = Set(state.ids)
         references = references.filter { keys.contains($0.key) }
-        for window in windows where keys.contains(window.id) {
+        for window in windows where keys.contains(window.id) && !window.withdrawn {
+            if let existing = references[window.id], existing.app != window.bundleID { continue }
             references[window.id] = Reference(window)
         }
     }
@@ -125,6 +167,7 @@ struct Options: Codable, Equatable {
     var gestures = true
     var previews = false
     var restore = true
+    var singleWindowInMissionControl = false
     var excluded = Set<String>()
     /// Optional so preferences saved by an earlier version still load.
     var pictures: Bool?
@@ -132,7 +175,7 @@ struct Options: Codable, Equatable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case dragMerge, docking, requireOption, gestures, previews, restore, excluded, pictures
+        case dragMerge, docking, requireOption, gestures, previews, restore, singleWindowInMissionControl, excluded, pictures
     }
 
     init(from decoder: Decoder) throws {
@@ -146,6 +189,7 @@ struct Options: Codable, Equatable {
         gestures = try values.decodeIfPresent(Bool.self, forKey: .gestures) ?? true
         previews = try values.decodeIfPresent(Bool.self, forKey: .previews) ?? false
         restore = try values.decodeIfPresent(Bool.self, forKey: .restore) ?? true
+        singleWindowInMissionControl = try values.decodeIfPresent(Bool.self, forKey: .singleWindowInMissionControl) ?? false
         excluded = try values.decodeIfPresent(Set<String>.self, forKey: .excluded) ?? []
         pictures = try values.decodeIfPresent(Bool.self, forKey: .pictures)
     }
@@ -157,6 +201,7 @@ struct Options: Codable, Equatable {
         try values.encode(gestures, forKey: .gestures)
         try values.encode(previews, forKey: .previews)
         try values.encode(restore, forKey: .restore)
+        try values.encode(singleWindowInMissionControl, forKey: .singleWindowInMissionControl)
         try values.encode(excluded, forKey: .excluded)
         try values.encodeIfPresent(pictures, forKey: .pictures)
     }

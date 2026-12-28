@@ -19,7 +19,7 @@ extension MeldStore {
     var canvas: CGRect { screen.usable.insetBy(dx: Self.margin, dy: Self.margin) }
 
     func preferredFrame(_ id: String) -> CGRect? {
-        guard authorized, let rect = access.currentFrame(id) ?? window(id)?.frame else { return nil }
+        guard authorized, let rect = access.liveFrame(id) ?? window(id)?.frame else { return nil }
         return GroupFrame.fit(GroupFrame.enclosing(rect), inside: canvas)
     }
 

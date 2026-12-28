@@ -46,6 +46,57 @@ final class ArrangementTests: XCTestCase {
         "d": CGRect(x: -500, y: 120, width: 440, height: 300)
     ]
 
+    func testHiddenTabsStayWithTheirVisibleGroupAndSpace() {
+        let state = GroupState(groups: [
+            WindowGroup(windows: ["a", "b", "user"]),
+            WindowGroup(windows: ["c", "d"])
+        ])
+        let hidden: Set<String> = ["b", "d"]
+        XCTAssertEqual(TabVisibility.available(in: state, onScreen: ["a", "free"], hidden: hidden),
+                       ["a", "b", "free"])
+        XCTAssertEqual(TabVisibility.available(in: state, onScreen: ["c"], hidden: hidden), ["c", "d"])
+        XCTAssertTrue(TabVisibility.available(in: state, onScreen: [], hidden: hidden).isEmpty)
+        // A stale visible scan of a hiding window must not anchor its group.
+        XCTAssertTrue(TabVisibility.available(in: state, onScreen: ["b"], hidden: hidden).isEmpty)
+    }
+
+    func testOnlyClosingOrDetachingTheFrontTabRevealsItsSuccessor() {
+        var state = GroupState(groups: [WindowGroup(windows: ["a", "b", "c"])])
+        let old = state.project(in: main.usable, visible: Set(state.ids))
+        let hidden: Set<String> = ["b", "c"]
+        func successors(_ present: Set<String>) -> Set<String> {
+            TabVisibility.successors(in: state, previous: old, present: present, hidden: hidden)
+        }
+        XCTAssertTrue(successors(["a", "b", "c"]).isEmpty)
+        XCTAssertEqual(successors(["b", "c"]), ["b"])
+        XCTAssertEqual(successors(["c"]), ["c"])
+        state.remove("a")
+        XCTAssertEqual(successors(["a", "b", "c"]), ["b"])
+        state.remove("b")
+        XCTAssertTrue(successors(["a", "b", "c"]).isEmpty)
+    }
+
+    @MainActor func testHiddenTabsKeepTheirPlaceWithoutReceivingResizeAttempts() async throws {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        var state = GroupState(groups: [WindowGroup(windows: ["a", "b", "c"])])
+        let visible = Set(state.ids)
+        manager.apply(state, on: main, displays: [main], visible: visible)
+        driver.refuse = ["b", "c"]
+        let attempts = driver.attempts
+        let issues = manager.apply(state, on: main, displays: [main], visible: visible,
+                                   inset: 60, force: true, hidden: ["b", "c"])
+        XCTAssertTrue(issues.isEmpty && manager.pending.isEmpty)
+        XCTAssertEqual(manager.plans[main.id]?.projected.first?.windows, ["a", "b", "c"])
+        XCTAssertEqual(driver.attempts["b"], attempts["b"])
+        XCTAssertEqual(driver.attempts["c"], attempts["c"])
+        driver.refuse = ["c"]
+        state.select("b")
+        manager.apply(state, on: main, displays: [main], visible: visible, inset: 60, hidden: ["a", "c"])
+        XCTAssertEqual(driver.frames["b"], driver.frames["a"])
+        XCTAssertEqual(driver.front, "b")
+    }
+
     @MainActor func testRealFramePlanAndNonDestructiveTabSwitch() async throws {
         let driver = Driver(initial)
         let manager = Arrangement(driver)
@@ -111,10 +162,32 @@ final class ArrangementTests: XCTestCase {
             manager.apply(state, on: main, displays: [main], visible: ["a", "b"], inset: 10)
         }
         XCTAssertEqual(update(), ["b"])
+        XCTAssertEqual(manager.pending, ["b"])
         driver.refuse = []
         XCTAssertTrue(update().isEmpty)
+        XCTAssertTrue(manager.pending.isEmpty)
         XCTAssertEqual(driver.attempts, ["a": 1, "b": 2])
         XCTAssertEqual(driver.frames["a"], driver.frames["b"])
+    }
+
+    @MainActor func testConfirmedFrontDropDoesNotAskBusyWindowToResizeOrActivateAgain() async throws {
+        let driver = Driver(initial)
+        let manager = Arrangement(driver)
+        var state = GroupState()
+        state.attach("b", to: "a")
+        let target = try XCTUnwrap(Plan(state: state, bounds: main.usable, visible: ["a", "b"]).targets["b"])
+        manager.remember("b", frame: initial["b"]!)
+        driver.frames["b"] = target
+        driver.refuse = ["b"]
+        let issues = manager.apply(state, on: main, displays: [main], visible: ["a", "b"],
+                                   activate: "b", frontDropFrame: target)
+        XCTAssertTrue(issues.isEmpty)
+        XCTAssertNil(driver.attempts["b"])
+        XCTAssertTrue(driver.activated.isEmpty)
+        XCTAssertEqual(driver.frames["a"], target)
+        driver.refuse = []
+        manager.restoreAll(displays: [main])
+        XCTAssertEqual(driver.frames, initial)
     }
 
     @MainActor func testWindowsLeaveAndReturnOnceHoweverLongTheDrag() async throws {

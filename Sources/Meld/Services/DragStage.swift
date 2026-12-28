@@ -149,8 +149,9 @@ final class DragStage {
 
     private func sendAway(_ ids: Set<UUID>) -> [String: CGRect] {
         var frames = [String: CGRect]()
+        let hidden = store.access.hiddenIDs
         for item in base.projected where ids.contains(item.id) {
-            for id in item.windows where id != following { frames[id] = base.targets[id] }
+            for id in item.windows where id != following && !hidden.contains(id) { frames[id] = base.targets[id] }
         }
         store.arrangement.sendAway(frames, from: display, displays: store.displays)
         return frames

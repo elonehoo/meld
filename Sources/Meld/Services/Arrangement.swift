@@ -55,6 +55,8 @@ final class Arrangement {
     private var originals: [String: CGRect] = [:]
     private var owners: [String: String] = [:]
     private var failed = Set<String>()
+    /// A timeout needs another attempt. A known size constraint does not.
+    private(set) var pending = Set<String>()
     private var unresolved: [String: CGRect] = [:]
     private var bottomLimits: [String: (display: Display, y: CGFloat)] = [:]
     /// Windows waiting out of sight while the stage shows a picture of them,
@@ -69,17 +71,23 @@ final class Arrangement {
         if originals[id] == nil { originals[id] = frame }
     }
 
+    func transfer(_ id: String, to display: String) {
+        owners[id] = display
+        bottomLimits[id] = nil
+    }
+
     func forget(_ id: String) {
         originals[id] = nil
         owners[id] = nil
         failed.remove(id)
+        pending.remove(id)
         unresolved[id] = nil
         bottomLimits[id] = nil
         away[id] = nil
     }
 
-    /// Transfer bookkeeping when a macOS native window tab replaces another tab
-    /// inside the same NSWindowTabGroup. Deliberately leaves `plans` untouched
+    /// Transfer bookkeeping when an app relaunches or a native tab takes the
+    /// place of another. Deliberately leaves `plans` untouched
     /// so the next `apply` enforces the group frame on the newly visible tab.
     func replace(_ mapping: [String: String]) {
         guard !mapping.isEmpty else { return }
@@ -105,6 +113,7 @@ final class Arrangement {
                 if !mapping.values.contains(old) { nextBottom[old] = nil }
             }
             failed.remove(old)
+            pending.remove(old)
             unresolved[old] = nil
         }
         originals = nextOriginals
@@ -148,8 +157,8 @@ final class Arrangement {
     /// Some windows are pushed up to leave space at the bottom of a display.
     /// Check that a shorter frame actually fits before applying the same lower
     /// bound to its companions. Never save this device constraint in a layout.
-    func fitAboveBottom(_ group: GroupFrame, on display: Display) -> Bool {
-        for (id, pane) in group.panes {
+    func fitAboveBottom(_ group: GroupFrame, on display: Display, hidden: Set<String> = []) -> Bool {
+        for (id, pane) in group.panes where !hidden.contains(id) {
             guard originals[id] != nil, let actual = driver.currentFrame(id),
                   group.overlapsHeader(actual), actual.size == pane.size,
                   actual.minX == pane.minX, actual.minY > pane.minY,
@@ -195,7 +204,7 @@ final class Arrangement {
         return blocked
     }
 
-    private func plan(_ state: GroupState, on display: Display, visible: Set<String>, inset: CGFloat) -> Plan {
+    func plan(_ state: GroupState, on display: Display, visible: Set<String>, inset: CGFloat) -> Plan {
         Plan(state: state, bounds: display.usable, visible: visible, inset: inset,
              bottomLimits: bottomLimits.compactMapValues { $0.display == display ? $0.y : nil })
     }
@@ -207,7 +216,8 @@ final class Arrangement {
 
     @discardableResult
     func apply(_ state: GroupState, on display: Display, displays: [Display], visible: Set<String>,
-               inset: CGFloat = 10, activate: String? = nil, force: Bool = false) -> Set<String> {
+               inset: CGFloat = 10, activate: String? = nil, force: Bool = false,
+               frontDropFrame: CGRect? = nil, hidden: Set<String> = []) -> Set<String> {
         let plan = plan(state, on: display, visible: visible, inset: inset)
         let returning = away
         bringBack(plan.targets)
@@ -218,30 +228,51 @@ final class Arrangement {
             restore(id, displays: displays)
         }
         var issues = Set<String>()
+        let retrying = pending
+        // The front window has already reached the requested pane. Asking
+        // the app to resize and activate again can block while it redraws.
+        let arrived = activate.flatMap { id in
+            frontDropFrame != nil && plan.targets[id] == frontDropFrame && originals[id] != nil ? id : nil
+        }
         let newlyActive = Set(plan.active).subtracting(old?.active ?? [])
         for (id, frame) in plan.targets {
             owners[id] = display.id
-            if !force, old?.targets[id] == frame, !failed.contains(id), returning[id] == nil {
+            if id == arrived || hidden.contains(id) {
+                pending.remove(id)
+                failed.remove(id)
+                unresolved[id] = nil
+                away[id] = nil
+                continue
+            }
+            if !force, old?.targets[id] == frame, !failed.contains(id), !retrying.contains(id), returning[id] == nil {
                 guard newlyActive.contains(id) || activate == id, driver.currentFrame(id) != frame else { continue }
             }
             unresolved[id] = nil
             if originals[id] == nil {
-                guard let before = driver.currentFrame(id) else { issues.insert(id); failed.insert(id); continue }
+                guard let before = driver.currentFrame(id) else { issues.insert(id); pending.insert(id); continue }
                 remember(id, frame: before)
             }
             let actual = driver.setFrame(frame, for: id)
             if let actual {
+                pending.remove(id)
                 away[id] = nil
                 if abs(frame.width - actual.width) > 6 || abs(frame.height - actual.height) > 6 ||
                     abs(frame.minX - actual.minX) > 6 || abs(frame.minY - actual.minY) > 6 ||
                     actual.maxY > frame.maxY + 1 { issues.insert(id) }
-            } else { issues.insert(id) }
+            } else { issues.insert(id); pending.insert(id) }
             if issues.contains(id) { failed.insert(id) } else { failed.remove(id) }
         }
-        if force || old?.active != plan.active || old?.targets != plan.targets {
-            for id in plan.active where id != activate { driver.raise(id, activate: false) }
+        for group in plan.projected {
+            guard force || old?.projected.first(where: { $0.id == group.id }) != group ||
+                    group.windows.contains(where: retrying.contains) else { continue }
+            for id in group.pair ?? [group.active] where id != group.active && !pending.contains(id) {
+                driver.raise(id, activate: false)
+            }
+            if group.active != activate, !pending.contains(group.active) { driver.raise(group.active, activate: false) }
         }
-        if let activate, plan.active.contains(activate) { driver.raise(activate, activate: true) }
+        if let activate, activate != arrived, plan.active.contains(activate), !pending.contains(activate) {
+            driver.raise(activate, activate: true)
+        }
         plans[display.id] = plan
         return issues
     }

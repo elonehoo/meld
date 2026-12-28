@@ -14,8 +14,7 @@ extension MeldStore {
         }
         let frame = preferredFrame(first)
         desktop.state.merge(ordered, frame: frame, in: canvas)
-        seedSnapshots(for: ordered)
-        commit(activate: first, force: true)
+        commitMerge(activate: first)
         return true
     }
 
@@ -37,7 +36,7 @@ extension MeldStore {
         guard id != target else { return }
         for other in displays where other.id != selected && desktops[other.id]?.state.ids.contains(id) == true {
             desktops[other.id]?.state.remove(id)
-            arrangement.forget(id)
+            arrangement.transfer(id, to: selected)
             apply(other)
         }
         let frame: CGRect?
@@ -47,13 +46,33 @@ extension MeldStore {
             frame = nil
         }
         desktop.state.attach(id, to: target, frame: frame, in: canvas)
-        seedSnapshots(for: [id, target])
         focused = id
-        commit(activate: activate ? id : nil, force: true)
+        commitMerge(activate: activate ? id : nil)
+    }
+
+    private func commitMerge(activate: String?) {
+        // Use cached window details during a drop. The background refresh
+        // collects native tab titles for newly managed applications.
+        recordSnapshots(for: windows)
+        commit(activate: activate)
+        scheduleRefresh()
     }
 
     func select(_ id: String, activate: Bool = false) {
-        guard state.groupID(for: id) != nil else { return }
+        guard let group = state.groupID(for: id) else { return }
+        pendingTab = nil
+        if authorized, options.singleWindowInMissionControl, let tab = window(id), !tab.minimized,
+           tab.withdrawn || access.trackedTabIDs.contains(id) {
+            pendingTab = PendingTabSelection(display: selected, group: group, id: id, activate: activate,
+                                             started: ProcessInfo.processInfo.systemUptime)
+            if access.trackedTabIDs.contains(id) { access.restoreTabs([id], retryPending: true) }
+            if tab.withdrawn {
+                pendingTab?.requestedReopen = true
+                reopen(tab, activate: activate)
+            }
+            scheduleRefresh()
+            return
+        }
         focused = id
         desktop.state.select(id)
         commit(activate: activate ? id : nil)
@@ -81,7 +100,7 @@ extension MeldStore {
         guard let group = groupID.flatMap({ state.group(id: $0) }) ?? activeGroup else { return }
         let tabs = group.windows.filter(Set(visibleIDs).contains)
         guard tabs.count > 1 else { return }
-        let current = tabs.firstIndex(of: group.active) ?? 0
+        let current = pendingTab.flatMap { tabs.firstIndex(of: $0.id) } ?? tabs.firstIndex(of: group.active) ?? 0
         select(tabs[(current + step + tabs.count) % tabs.count], activate: activate)
     }
 
